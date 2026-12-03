@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/stage_core", "plugins/routing_probe", "plugins/orchestration_stage", "xtask"]
+exclude = ["vendor"]
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[patch.crates-io]
+nice-plug = { path = "vendor/nice-plug" }
+nice-plug-core = { path = "vendor/nice-plug-core" }

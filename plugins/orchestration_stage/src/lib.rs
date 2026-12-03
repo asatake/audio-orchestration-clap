@@ -1,0 +1,152 @@
+mod editor;
+mod params;
+mod stage_geom;
+mod stage_view;
+
+use nice_plug::prelude::*;
+use params::StageParams;
+use stage_core::{compute_gains, Mixer, NUM_SOURCES};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+/// Every source is an auxiliary (sidechain) input: Studio Pro does not let tracks route into an
+/// instrument's main input, and a main input would also pair with the main output so the host
+/// labels Me 1 as "Src 1".
+const INPUT_NAMES: [&str; NUM_SOURCES] = [
+    "Src 1", "Src 2", "Src 3", "Src 4", "Src 5", "Src 6", "Src 7", "Src 8", "Src 9", "Src 10",
+    "Src 11", "Src 12", "Src 13", "Src 14", "Src 15", "Src 16", "Src 17", "Src 18", "Src 19",
+    "Src 20", "Src 21", "Src 22", "Src 23", "Src 24", "Src 25", "Src 26", "Src 27", "Src 28",
+    "Src 29", "Src 30", "Src 31", "Src 32",
+];
+
+struct OrchestrationStage {
+    params: Arc<StageParams>,
+    mixer: Mixer,
+}
+
+impl Default for OrchestrationStage {
+    fn default() -> Self {
+        Self {
+            params: Arc::new(StageParams::default()),
+            mixer: Mixer::new(),
+        }
+    }
+}
+
+/// Views a buffer's channels as a stereo pair of inputs; a mono buffer feeds both sides and
+/// missing channels are silence.
+fn stereo_in<'a>(chs: &'a [&mut [f32]]) -> [&'a [f32]; 2] {
+    let l: &[f32] = chs.first().map_or(&[], |c| &**c);
+    let r: &[f32] = chs.get(1).map_or(l, |c| &**c);
+    [l, r]
+}
+
+/// Views a buffer's channels as a stereo pair of outputs; missing channels become empty slices,
+/// which the mixer skips.
+fn stereo_out<'a>(chs: &'a mut [&mut [f32]]) -> [&'a mut [f32]; 2] {
+    let mut it = chs.iter_mut();
+    let l: &mut [f32] = it.next().map_or(&mut [], |c| &mut **c);
+    let r: &mut [f32] = it.next().map_or(&mut [], |c| &mut **c);
+    [l, r]
+}
+
+impl Plugin for OrchestrationStage {
+    const NAME: &'static str = "Orchestration Stage";
+    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    const VENDOR: &'static str = "manomekun";
+    const URL: &'static str = "https://github.com/manomekun";
+    const EMAIL: &'static str = "";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
+        main_input_channels: None,
+        main_output_channels: NonZeroU32::new(2),
+        aux_input_ports: &[new_nonzero_u32(2); NUM_SOURCES],
+        aux_output_ports: &[new_nonzero_u32(2); 2],
+        names: PortNames {
+            layout: None,
+            main_input: None,
+            main_output: Some("Me 1"),
+            aux_inputs: &INPUT_NAMES,
+            aux_outputs: &["Me 2", "Me 3"],
+        },
+    }];
+
+    type SysExMessage = ();
+    type BackgroundTask = ();
+    type Editor = nice_plug_egui::EguiEditor<editor::StageApp>;
+
+    fn params(&self) -> Arc<dyn Params> {
+        self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        editor::create(self.params.clone())
+    }
+
+    fn activate(
+        &mut self,
+        _audio_io_layout: &AudioIOLayout,
+        _buffer_config: &BufferConfig,
+        _context: &mut impl ActivateContext<Self>,
+    ) -> bool {
+        self.mixer.reset();
+        true
+    }
+
+    fn reset(&mut self) {
+        self.mixer.reset();
+    }
+
+    fn process(
+        &mut self,
+        buffer: &mut Buffer,
+        aux: &mut AuxiliaryBuffers,
+        _context: &mut impl ProcessContext<Self>,
+    ) -> ProcessStatus {
+        let samples = buffer.samples();
+
+        self.mixer
+            .set_target(&compute_gains(&self.params.to_scene()));
+
+        let silence: &[f32] = &[];
+        let mut inputs = [[silence; 2]; NUM_SOURCES];
+        for (slot, port) in inputs.iter_mut().zip(aux.inputs.iter()) {
+            *slot = stereo_in(port.as_slice_immutable());
+        }
+
+        let mut aux_out = aux.outputs.iter_mut();
+        let me2 = aux_out
+            .next()
+            .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
+        let me3 = aux_out
+            .next()
+            .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
+        let me1 = stereo_out(buffer.as_slice());
+        self.mixer.process(&inputs, &mut [me1, me2, me3], samples);
+
+        ProcessStatus::Normal
+    }
+}
+
+impl ClapPlugin for OrchestrationStage {
+    const CLAP_ID: &'static str = "com.manomekun.orchestration-stage";
+    const CLAP_DESCRIPTION: Option<&'static str> =
+        Some("Places up to 32 stereo sources on a stage and mixes them for up to 3 listeners");
+    const CLAP_MANUAL_URL: Option<&'static str> = None;
+    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_FEATURES: &'static [ClapFeature] = &[
+        ClapFeature::Instrument,
+        ClapFeature::Stereo,
+        ClapFeature::Mixing,
+    ];
+}
+
+impl Vst3Plugin for OrchestrationStage {
+    const VST3_CLASS_ID: [u8; 16] = *b"OrchestraStageV1";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
+        &[Vst3SubCategory::Instrument, Vst3SubCategory::Spatial];
+}
+
+nice_export_clap!(OrchestrationStage);
+nice_export_vst3!(OrchestrationStage);

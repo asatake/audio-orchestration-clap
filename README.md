@@ -1,0 +1,107 @@
+# audio-orchestration-clap
+
+DAW 上の複数のオーディオ入力を上から見た平面に配置し、最大 3 か所の聴取位置（ME）ごとのステレオミックスを出力するプラグイン群。Rust と [nice-plug](https://codeberg.org/RustAudio/nice-plug) で CLAP と VST3 を出力する。設計は [docs/design.md](docs/design.md)、同梱している修正版クレートは [vendor/README.md](vendor/README.md) を参照。
+
+## Orchestration Stage
+
+上から見た平面上に最大 32 個のステレオ音源を置き、最大 3 か所の聴取位置（ME）ごとのステレオミックスを別出力へ出す CLAP / VST3 プラグイン（名称は仮）。設計は [docs/design.md](docs/design.md)、計算部は `crates/stage_core`、プラグイン本体は `plugins/orchestration_stage`。
+
+音源と ME は 1 枚の平面（x, y ∈ [-16, 16] m）に自由に置く。ME はすべて画面の上（+y）を向く。ステレオでは前後を区別できないため、後方の音源は前方の鏡像の位置に聞こえる。
+
+### ビルド
+
+```sh
+cargo xtask bundle orchestration_stage --release
+```
+
+生成物:
+
+- `target/bundled/OrchestrationStage.clap`
+- `target/bundled/OrchestrationStage.vst3`
+
+### インストール
+
+```sh
+cp -R target/bundled/OrchestrationStage.clap ~/Library/Audio/Plug-Ins/CLAP/
+cp -R target/bundled/OrchestrationStage.vst3 ~/Library/Audio/Plug-Ins/VST3/
+touch ~/Library/Audio/Plug-Ins/CLAP/OrchestrationStage.clap ~/Library/Audio/Plug-Ins/VST3/OrchestrationStage.vst3
+```
+
+Studio Pro はバンドルディレクトリの更新日時で再スキャンを判断するため、上書きコピー後は `touch` が必要。その後 Studio Pro を再起動する。
+
+### Studio Pro での使い方
+
+- インストゥルメントトラックとして追加する（エフェクトとして登録していないため、Bus には挿入できない）。
+- ソースのトラックは出力先またはセンドでプラグインの `Src 1`〜`Src 32` へ送る。
+- 出力は `Me 1` がトラック本体、`Me 2` / `Me 3` はインストゥルメントの出力を展開すると別チャンネルとして現れる。
+- 音源と ME はキャンバス上でドラッグして動かし、楕円の縁のハンドルで幅と縦幅を変える。
+- 画面上部の `Snap` で音源・ME の移動と楕円のリサイズをグリッド（隣のリストで 0.25 / 0.5 / 1 / 2 m、既定 0.5 m）に吸着させる。ドラッグ中に Option/Alt を押している間は一時的に無効になる。設定は曲と一緒に保存される。
+- 画面上部の `Sources` / `ME` の `-` `+` で有効な音源と聴取位置を増減する。初期状態は音源 1 と ME 1 だけが有効で、無効な ME の出力は無音。
+
+## Orchestration Routing Probe
+
+ホスト（Fender Studio Pro 8）が次の 2 点を満たすかを確かめるための最小プラグイン。DSP は持たない。
+
+- 複数トラックを 1 インスタンスの別々のステレオ入力ポートへ送れるか
+- 3 つのステレオ出力ポートを別々のミキサーチャンネルとして扱えるか
+
+エフェクト版とインストゥルメント版（`(Inst)`）を 1 つのバンドルに含み、CLAP と VST3 を同一コードベース（[nice-plug](https://crates.io/crates/nice-plug) 0.4.2）から出力する。GUI はなく、ホストの汎用 UI を使う。
+
+### 仕様
+
+| 種別 | ポート | 内容 |
+| --- | --- | --- |
+| 入力 | `Src 1`（メイン）, `Src 2`〜`Src 32`（サイドチェイン） | ステレオ × 32 |
+| 出力 | `Me 1`（メイン） | 選択信号をそのまま出力 (L, R) |
+| 出力 | `Me 2`（補助） | 選択信号のモノラル和を左のみに出力（右は無音） |
+| 出力 | `Me 3`（補助） | 選択信号のモノラル和を右のみに出力（左は無音） |
+
+パラメータ:
+
+- `Source`: `All` / `Src 1`〜`Src 32`（既定 `All`）。選択信号は指定ソース、`All` なら 32 ソースの総和
+- `Gain`: -24〜+12 dB（既定 0 dB、スムージングあり）。全出力に適用
+
+ホストが宣言より少ないポート・チャンネルしか渡さない場合、欠けた入力は無音として扱い、欠けた出力は書き込まない。
+
+- CLAP ID: `com.manomekun.orchestration-routing-probe`（エフェクト）、`com.manomekun.orchestration-routing-probe-inst`（インストゥルメント）
+- VST3 class ID: ASCII `OrchRoutingProbe`（エフェクト）、`OrchRoutingPInst`（インストゥルメント）
+
+ホストが渡したバッファ構成とチャンネルのポインタを `~/Library/Logs/OrchestrationRoutingProbe.log` に追記する。ポインタが同じなら、そのポートはホストの破棄用バッファを共有している。
+
+### ビルド
+
+```sh
+cargo xtask bundle routing_probe --release
+```
+
+生成物:
+
+- `target/bundled/OrchestrationRoutingProbe.clap`
+- `target/bundled/OrchestrationRoutingProbe.vst3`
+
+### インストール
+
+```sh
+cp -R target/bundled/OrchestrationRoutingProbe.clap ~/Library/Audio/Plug-Ins/CLAP/
+cp -R target/bundled/OrchestrationRoutingProbe.vst3 ~/Library/Audio/Plug-Ins/VST3/
+```
+
+Studio Pro はバンドルディレクトリの更新日時で再スキャンを判断する。既存バンドルへ上書きコピーするとディレクトリの日時が変わらず古いキャッシュが使われるため、コピー後に `touch` する。
+
+```sh
+touch ~/Library/Audio/Plug-Ins/CLAP/OrchestrationRoutingProbe.clap ~/Library/Audio/Plug-Ins/VST3/OrchestrationRoutingProbe.vst3
+```
+
+その後 Studio Pro を再起動する。バンドルにはエフェクト版 `Orchestration Routing Probe` とインストゥルメント版 `Orchestration Routing Probe (Inst)` の 2 つが入っている。
+
+### Studio Pro でのテスト項目
+
+1. エフェクト版は空の Bus に、インストゥルメント版はインストゥルメントトラックとして挿入する
+2. ソース用の別トラック 2 本以上にそれぞれ異なる信号（例: 異なる周波数のテスト音）を用意する
+3. 各ソーストラックの出力先またはセンドで、プラグインの `Src 1`〜`Src 32` へ割り当てられるか確認する
+4. `Source` を `Src 1`〜`Src 32` に切り替え、選んだトラックの信号だけが出力に現れるか確認する
+5. `Source = All` で全ソースが加算されるか確認する
+6. `Me 1`〜`Me 3` が別々のミキサーチャンネル（または出力ポート）として現れるか確認する
+7. メーターで出力の違いを確認する: `Me 1` は L/R 両方、`Me 2` は L のみ、`Me 3` は R のみ
+8. `Gain` が全出力に効くか確認する
+9. 上記を CLAP 版と VST3 版の両方で行い、ポート数・名前・ルーティング可否を比較する
