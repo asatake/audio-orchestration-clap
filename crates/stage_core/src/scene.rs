@@ -476,6 +476,28 @@ mod tests {
     }
 
     #[test]
+    fn listener_height_counts_towards_distance() {
+        let src = Source {
+            y: 12.0,
+            w: 0.5,
+            ..Source::default()
+        };
+        let lis = Listener::default();
+        let base = pair(src, lis);
+
+        let both_raised = pair(Source { z: 5.0, ..src }, Listener { z: 5.0, ..lis });
+        for (a, b) in base.iter().flatten().zip(both_raised.iter().flatten()) {
+            assert!((a - b).abs() < 1e-5, "{base:?} vs {both_raised:?}");
+        }
+
+        // Raising only the listener by 9 m moves it from 12 m to 15 m away.
+        let raised = pair(src, Listener { z: 9.0, ..lis });
+        let amp = |ch: [f32; 2]| (ch[0] * ch[0] + ch[1] * ch[1]).sqrt();
+        let ratio = amp(raised[0]) / amp(base[0]);
+        assert!((ratio - 12.0 / 15.0).abs() < 1e-4, "ratio {ratio}");
+    }
+
+    #[test]
     fn source_yaw_half_turn_swaps_input_channels() {
         let src = Source {
             y: 6.0,
