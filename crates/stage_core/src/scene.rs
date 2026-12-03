@@ -12,10 +12,14 @@ pub struct Source {
     pub on: bool,
     pub x: f32,
     pub y: f32,
+    /// Height (m) above the stage plane; in stereo it only affects distance attenuation.
+    pub z: f32,
     /// Ellipse width (m); sets how wide the stereo image is.
     pub w: f32,
     /// Ellipse depth (m); stored for the UI only, it does not affect the sound.
     pub d: f32,
+    /// Ellipse orientation in degrees, clockwise seen from above; 0 puts the width axis along +x.
+    pub yaw_deg: f32,
     pub gain_db: f32,
 }
 
@@ -25,19 +29,25 @@ impl Default for Source {
             on: false,
             x: 0.0,
             y: 0.0,
+            z: 0.0,
             w: 1.5,
             d: 1.5,
+            yaw_deg: 0.0,
             gain_db: 0.0,
         }
     }
 }
 
-/// Listener at an absolute world position, always facing +y.
+/// Listener at an absolute world position, facing `yaw_deg` clockwise from +y seen from above.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Listener {
     pub on: bool,
     pub x: f32,
     pub y: f32,
+    pub z: f32,
+    pub yaw_deg: f32,
+    /// Selects the binaural renderer; `compute_gains` ignores it and always produces stereo gains.
+    pub binaural: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,14 +106,24 @@ pub fn compute_gains(scene: &Scene) -> GainMatrix {
             }
             let dx = src.x - lis.x;
             let dy = src.y - lis.y;
-            let r = dx.hypot(dy);
+            let dz = src.z - lis.z;
+            let r = (dx * dx + dy * dy + dz * dz).sqrt();
             let g = src_gain * R_REF / r.max(R_REF);
-            // Input L sits on the ellipse's left (-x) edge and input R on its right edge, in world
-            // terms, so every listener agrees which side of the drawn ellipse carries which
-            // channel. The image width follows from the angle between the two edges.
+            // Input L sits on the ellipse's own left edge and input R on its right edge, defined
+            // by the source's orientation rather than the listener's, so every listener agrees
+            // which side of the drawn ellipse carries which channel. The image width follows from
+            // the angle between the two edges.
+            let (sin_a, cos_a) = src.yaw_deg.to_radians().sin_cos();
             let half = src.w * 0.5;
-            let (ll, lr) = pan(fold((dx - half).atan2(dy)));
-            let (rl, rr) = pan(fold((dx + half).atan2(dy)));
+            let (ux, uy) = (half * cos_a, -half * sin_a);
+            let (sin_p, cos_p) = lis.yaw_deg.to_radians().sin_cos();
+            let azimuth = |vx: f32, vy: f32| {
+                let right = vx * cos_p - vy * sin_p;
+                let forward = vx * sin_p + vy * cos_p;
+                fold(right.atan2(forward))
+            };
+            let (ll, lr) = pan(azimuth(dx - ux, dy - uy));
+            let (rl, rr) = pan(azimuth(dx + ux, dy + uy));
             cell[0] = [g * ll, g * lr];
             cell[1] = [g * rl, g * rr];
         }
@@ -123,6 +143,7 @@ mod tests {
             on: true,
             x: 0.0,
             y: -4.0,
+            ..Listener::default()
         };
         s
     }
@@ -339,5 +360,180 @@ mod tests {
             let p = ch[0] * ch[0] + ch[1] * ch[1];
             assert!((p - 1.0).abs() < 1e-4, "{p}");
         }
+    }
+
+    /// Gain matrix for one source and one listener given as full structs.
+    fn pair(src: Source, lis: Listener) -> [[f32; 2]; 2] {
+        let mut s = Scene::default();
+        s.sources[0] = Source { on: true, ..src };
+        s.listeners[0] = Listener { on: true, ..lis };
+        compute_gains(&s)[0][0]
+    }
+
+    /// Rotates a world point clockwise (seen from above) about the origin.
+    fn rot(x: f32, y: f32, deg: f32) -> (f32, f32) {
+        let (s, c) = deg.to_radians().sin_cos();
+        (x * c + y * s, -x * s + y * c)
+    }
+
+    #[test]
+    fn listener_facing_plus_x_hears_plus_x_centred_and_plus_y_on_the_left() {
+        let lis = Listener {
+            yaw_deg: 90.0,
+            ..Listener::default()
+        };
+        let ahead = pair(
+            Source {
+                x: 6.0,
+                w: 0.5,
+                ..Source::default()
+            },
+            lis,
+        );
+        let (l, r) = mono_out(ahead);
+        assert!((l - r).abs() < 1e-4, "l {l} r {r}");
+
+        let side = pair(
+            Source {
+                y: 6.0,
+                w: 0.5,
+                ..Source::default()
+            },
+            lis,
+        );
+        let (l, r) = mono_out(side);
+        assert!(l > r, "l {l} r {r}");
+    }
+
+    #[test]
+    fn rotating_the_whole_configuration_keeps_the_gain_matrix() {
+        let src = Source {
+            x: 3.0,
+            y: 5.0,
+            z: 2.0,
+            w: 4.0,
+            yaw_deg: 25.0,
+            ..Source::default()
+        };
+        let lis = Listener {
+            x: -2.0,
+            y: -3.0,
+            z: 1.0,
+            yaw_deg: -40.0,
+            ..Listener::default()
+        };
+        let base = pair(src, lis);
+        for angle in [37.0, 90.0, -123.0, 200.0] {
+            let (sx, sy) = rot(src.x, src.y, angle);
+            let (lx, ly) = rot(lis.x, lis.y, angle);
+            let turned = pair(
+                Source {
+                    x: sx,
+                    y: sy,
+                    yaw_deg: src.yaw_deg + angle,
+                    ..src
+                },
+                Listener {
+                    x: lx,
+                    y: ly,
+                    yaw_deg: lis.yaw_deg + angle,
+                    ..lis
+                },
+            );
+            for (a, b) in base.iter().flatten().zip(turned.iter().flatten()) {
+                assert!(
+                    (a - b).abs() < 1e-4,
+                    "angle {angle}: {base:?} vs {turned:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn raising_the_source_attenuates_by_3d_distance_only() {
+        let amp = |ch: [f32; 2]| (ch[0] * ch[0] + ch[1] * ch[1]).sqrt();
+        // Both sources are beyond R_REF: 3D distance 16 m versus 32 m.
+        let near_z = (16.0f32 * 16.0 - 12.0 * 12.0).sqrt();
+        let far_z = (32.0f32 * 32.0 - 12.0 * 12.0).sqrt();
+        let at = |z: f32| {
+            pair(
+                Source {
+                    y: 12.0,
+                    z,
+                    w: 0.5,
+                    ..Source::default()
+                },
+                Listener::default(),
+            )
+        };
+        let near = at(near_z);
+        let far = at(far_z);
+        let ratio = amp(far[0]) / amp(near[0]);
+        assert!((ratio - 0.5).abs() < 1e-4, "ratio {ratio}");
+
+        let (l, r) = mono_out(far);
+        assert!((l - r).abs() < 1e-4, "l {l} r {r}");
+    }
+
+    #[test]
+    fn source_yaw_half_turn_swaps_input_channels() {
+        let src = Source {
+            y: 6.0,
+            w: 4.0,
+            ..Source::default()
+        };
+        let a = pair(src, Listener::default());
+        let b = pair(
+            Source {
+                yaw_deg: 180.0,
+                ..src
+            },
+            Listener::default(),
+        );
+        for o in 0..2 {
+            assert!((a[0][o] - b[1][o]).abs() < 1e-4);
+            assert!((a[1][o] - b[0][o]).abs() < 1e-4);
+        }
+        assert!(a[0][0] > a[0][1] && b[0][1] > b[0][0]);
+    }
+
+    #[test]
+    fn source_turned_edge_on_seen_straight_ahead_has_no_width() {
+        let g = pair(
+            Source {
+                y: 6.0,
+                w: 4.0,
+                yaw_deg: 90.0,
+                ..Source::default()
+            },
+            Listener::default(),
+        );
+        for o in 0..2 {
+            assert!((g[0][o] - g[1][o]).abs() < 1e-4, "{g:?}");
+        }
+    }
+
+    #[test]
+    fn turning_the_source_towards_a_side_facing_listener_restores_width() {
+        let lis = Listener {
+            yaw_deg: 90.0,
+            ..Listener::default()
+        };
+        let sep = |yaw_deg: f32| {
+            let g = pair(
+                Source {
+                    x: 6.0,
+                    w: 4.0,
+                    yaw_deg,
+                    ..Source::default()
+                },
+                lis,
+            );
+            (g[0][0] - g[0][1]) + (g[1][1] - g[1][0])
+        };
+        // Yaw 0 puts both edges on this listener's line of sight.
+        assert!(sep(0.0).abs() < 1e-4);
+        // Yaw 90 puts the left edge at +y, which is this listener's left.
+        assert!(sep(90.0) > 0.1);
     }
 }

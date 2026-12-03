@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 pub const SOURCE_X_RANGE: (f32, f32) = (-16.0, 16.0);
 pub const SOURCE_Y_RANGE: (f32, f32) = (-16.0, 16.0);
+pub const SOURCE_Z_RANGE: (f32, f32) = (-16.0, 16.0);
 pub const SOURCE_SIZE_RANGE: (f32, f32) = (0.5, 12.0);
 pub const LISTENER_X_RANGE: (f32, f32) = (-16.0, 16.0);
 pub const LISTENER_Y_RANGE: (f32, f32) = (-16.0, 16.0);
+pub const LISTENER_Z_RANGE: (f32, f32) = (-16.0, 16.0);
+pub const YAW_RANGE: (f32, f32) = (-180.0, 180.0);
 pub const GAIN_DB_RANGE: (f32, f32) = (-60.0, 12.0);
 
 fn linear(range: (f32, f32)) -> FloatRange {
@@ -43,10 +46,14 @@ pub struct SourceParams {
     pub x: FloatParam,
     #[id = "sy"]
     pub y: FloatParam,
+    #[id = "sz"]
+    pub z: FloatParam,
     #[id = "sw"]
     pub w: FloatParam,
     #[id = "sd"]
     pub d: FloatParam,
+    #[id = "syaw"]
+    pub yaw: FloatParam,
     #[id = "sgain"]
     pub gain: FloatParam,
 }
@@ -62,12 +69,18 @@ impl SourceParams {
             y: FloatParam::new("Y", y, linear(SOURCE_Y_RANGE))
                 .with_unit(" m")
                 .with_step_size(0.01),
+            z: FloatParam::new("Z", 0.0, linear(SOURCE_Z_RANGE))
+                .with_unit(" m")
+                .with_step_size(0.01),
             w: FloatParam::new("Width", 1.5, linear(SOURCE_SIZE_RANGE))
                 .with_unit(" m")
                 .with_step_size(0.01),
             d: FloatParam::new("Depth", 1.5, linear(SOURCE_SIZE_RANGE))
                 .with_unit(" m")
                 .with_step_size(0.01),
+            yaw: FloatParam::new("Yaw", 0.0, linear(YAW_RANGE))
+                .with_unit("°")
+                .with_step_size(0.1),
             gain: FloatParam::new("Gain", 0.0, linear(GAIN_DB_RANGE))
                 .with_unit(" dB")
                 .with_step_size(0.1),
@@ -79,8 +92,10 @@ impl SourceParams {
             on: self.on.value(),
             x: self.x.value(),
             y: self.y.value(),
+            z: self.z.value(),
             w: self.w.value(),
             d: self.d.value(),
+            yaw_deg: self.yaw.value(),
             gain_db: self.gain.value(),
         }
     }
@@ -94,6 +109,12 @@ pub struct ListenerParams {
     pub x: FloatParam,
     #[id = "lpy"]
     pub y: FloatParam,
+    #[id = "lpz"]
+    pub z: FloatParam,
+    #[id = "lyaw"]
+    pub yaw: FloatParam,
+    #[id = "lbin"]
+    pub binaural: BoolParam,
 }
 
 /// ME 1 at the centre, ME 2 and ME 3 to its left and right.
@@ -116,6 +137,13 @@ impl ListenerParams {
             y: FloatParam::new("Y", y, linear(LISTENER_Y_RANGE))
                 .with_unit(" m")
                 .with_step_size(0.01),
+            z: FloatParam::new("Z", 0.0, linear(LISTENER_Z_RANGE))
+                .with_unit(" m")
+                .with_step_size(0.01),
+            yaw: FloatParam::new("Yaw", 0.0, linear(YAW_RANGE))
+                .with_unit("°")
+                .with_step_size(0.1),
+            binaural: BoolParam::new("Binaural", false),
         }
     }
 
@@ -124,6 +152,9 @@ impl ListenerParams {
             on: self.on.value(),
             x: self.x.value(),
             y: self.y.value(),
+            z: self.z.value(),
+            yaw_deg: self.yaw.value(),
+            binaural: self.binaural.value(),
         }
     }
 }
