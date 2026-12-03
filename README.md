@@ -63,7 +63,7 @@ Studio Pro はバンドルディレクトリの更新日時で再スキャンを
 
 ホストが宣言より少ないポート・チャンネルしか渡さない場合、欠けた入力は無音として扱い、欠けた出力は書き込まない。
 
-- CLAP ID: `com.manomekun.orchestration-routing-probe`（エフェクト）、`com.manomekun.orchestration-routing-probe-inst`（インストゥルメント）
+- CLAP ID: `com.asatake.orchestration-routing-probe`（エフェクト）、`com.asatake.orchestration-routing-probe-inst`（インストゥルメント）
 - VST3 class ID: ASCII `OrchRoutingProbe`（エフェクト）、`OrchRoutingPInst`（インストゥルメント）
 
 ホストが渡したバッファ構成とチャンネルのポインタを `~/Library/Logs/OrchestrationRoutingProbe.log` に追記する。ポインタが同じなら、そのポートはホストの破棄用バッファを共有している。

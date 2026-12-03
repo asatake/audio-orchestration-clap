@@ -73,7 +73,7 @@ impl Variant for Fx {
     const NAME: &'static str = "Orchestration Routing Probe";
     const TAG: &'static str = "FX";
     const MIDI_INPUT: MidiConfig = MidiConfig::None;
-    const CLAP_ID: &'static str = "com.manomekun.orchestration-routing-probe";
+    const CLAP_ID: &'static str = "com.asatake.orchestration-routing-probe";
     const CLAP_FEATURES: &'static [ClapFeature] = &[
         ClapFeature::AudioEffect,
         ClapFeature::Stereo,
@@ -88,7 +88,7 @@ impl Variant for Inst {
     const NAME: &'static str = "Orchestration Routing Probe (Inst)";
     const TAG: &'static str = "INST";
     const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
-    const CLAP_ID: &'static str = "com.manomekun.orchestration-routing-probe-inst";
+    const CLAP_ID: &'static str = "com.asatake.orchestration-routing-probe-inst";
     const CLAP_FEATURES: &'static [ClapFeature] = &[
         ClapFeature::Instrument,
         ClapFeature::Stereo,
@@ -163,8 +163,8 @@ fn write_frame(buf: &mut Buffer, i: usize, l: f32, r: f32) {
 impl<V: Variant> Plugin for RoutingProbe<V> {
     const NAME: &'static str = V::NAME;
     const MIDI_INPUT: MidiConfig = V::MIDI_INPUT;
-    const VENDOR: &'static str = "manomekun";
-    const URL: &'static str = "https://github.com/manomekun";
+    const VENDOR: &'static str = "asatake";
+    const URL: &'static str = "https://github.com/asatake";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 

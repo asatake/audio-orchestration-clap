@@ -53,8 +53,8 @@ fn stereo_out<'a>(chs: &'a mut [&mut [f32]]) -> [&'a mut [f32]; 2] {
 impl Plugin for OrchestrationStage {
     const NAME: &'static str = "Orchestration Stage";
     const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
-    const VENDOR: &'static str = "manomekun";
-    const URL: &'static str = "https://github.com/manomekun";
+    const VENDOR: &'static str = "asatake";
+    const URL: &'static str = "https://github.com/asatake";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
@@ -130,7 +130,7 @@ impl Plugin for OrchestrationStage {
 }
 
 impl ClapPlugin for OrchestrationStage {
-    const CLAP_ID: &'static str = "com.manomekun.orchestration-stage";
+    const CLAP_ID: &'static str = "com.asatake.orchestration-stage";
     const CLAP_DESCRIPTION: Option<&'static str> =
         Some("Places up to 32 stereo sources on a stage and mixes them for up to 3 listeners");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
