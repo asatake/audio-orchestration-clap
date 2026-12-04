@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 nice-plug-xtask = "0.1.1"
+anyhow = "1"
+hdf5-pure = "0.48"
+rustfft = "6.4"
+stage_core = { path = "../crates/stage_core", default-features = false }

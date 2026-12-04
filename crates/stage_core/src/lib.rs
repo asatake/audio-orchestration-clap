@@ -1,6 +1,7 @@
 //! Stage geometry, panning and block mixing for Orchestration Stage. Pure computation with no
 //! plugin framework dependency.
 
+pub mod hrtf;
 mod mixer;
 mod scene;
 
