@@ -3,3 +3,8 @@ name = "stage_core"
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+[features]
+default = ["embedded"]
+# xtask builds with this off so it can generate the file that `embedded` includes.
+embedded = []

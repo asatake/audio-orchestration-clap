@@ -1,0 +1,21 @@
+Orchestration Stage embeds head-related impulse responses derived from the SADIE II Database.
+
+SADIE II Database, KU100 dummy head (D1), file D1_48K_24bit_256tap_FIR_SOFA.sofa
+Copyright 2018, University of York.
+AudioLab, Department of Electronic Engineering, University of York, United Kingdom.
+Licensed under the Apache License, Version 2.0; see licenses/Apache-2.0.txt.
+
+Dataset:
+  AudioLab & Kearney, G. C. (2024). SADIE II Database (Version 2-2).
+  https://doi.org/10.5281/zenodo.12092466
+
+Paper:
+  Armstrong, C., Thresh, L., Murphy, D., & Kearney, G. (2018). A Perceptual Evaluation of
+  Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database.
+  Applied Sciences, 8(11), 2029. https://doi.org/10.3390/app8112029
+
+Modifications:
+  crates/stage_core/data/hrtf.bin was generated with `cargo xtask hrtf`: azimuths decimated to
+  5 degrees, each ear converted to minimum phase and truncated to 128 taps with a fade-out,
+  interaural time differences extracted separately, directions reordered to the plugin's
+  coordinate convention, stored as 32-bit floats.

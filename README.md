@@ -8,6 +8,8 @@ DAW 上の複数のオーディオ入力を上から見た平面に配置し、�
 
 音源と ME は平面上の位置（x, y ∈ [-16, 16] m）に加えて高さ（z ∈ [-16, 16] m）と水平方向の向きを持つ。ステレオでは前後を区別できないため、後方の音源は前方の鏡像の位置に聞こえる。
 
+バイノーラル用の HRTF は SADIE II（Apache-2.0、[NOTICE](NOTICE) 参照）から変換したデータを埋め込んでいる。作り直すときは [Zenodo](https://zenodo.org/records/12092466) の `D1_HRIR_SOFA.zip` を展開し、`cargo xtask hrtf <SOFA ファイル>` を実行する（`D1_48K_24bit_256tap_FIR_SOFA.sofa` を使う）。
+
 ### ビルド
 
 ```sh
