@@ -1,4 +1,6 @@
-//! Signal processing for the HRTF converter. Everything runs in f64.
+//! Minimum-phase construction and interaural-lag estimation shared by the HRTF converter in
+//! `xtask` and the sample-rate conversion of the embedded set. Everything runs in f64 and is
+//! meant for initialisation, never the audio thread.
 
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
@@ -52,14 +54,21 @@ impl Fft {
 /// Minimum-phase counterpart of `ir` (real cepstrum method), `fft.n` samples long. Magnitudes
 /// below `floor_rel` of the peak are raised to it so ln() stays finite.
 pub fn min_phase(ir: &[f64], fft: &Fft, floor_rel: f64) -> Vec<f64> {
-    let n = fft.n;
     let spec = fft.spectrum(ir);
     let peak = spec.iter().map(|v| v.norm()).fold(0.0, f64::max);
     let floor = peak * floor_rel;
+    let mag: Vec<f64> = spec.iter().map(|v| v.norm().max(floor)).collect();
+    min_phase_from_magnitude(&mag, fft)
+}
 
-    let mut cep: Vec<C64> = spec
+/// Minimum-phase impulse response, `fft.n` samples long, whose magnitude response is `mag`
+/// (all `fft.n` bins, symmetric about Nyquist). Values are clamped to stay positive so ln()
+/// is finite.
+pub fn min_phase_from_magnitude(mag: &[f64], fft: &Fft) -> Vec<f64> {
+    let n = fft.n;
+    let mut cep: Vec<C64> = mag
         .iter()
-        .map(|v| C64::new(v.norm().max(floor).ln(), 0.0))
+        .map(|&m| C64::new(m.max(f64::MIN_POSITIVE).ln(), 0.0))
         .collect();
     fft.inverse(&mut cep);
 
@@ -77,6 +86,9 @@ pub fn min_phase(ir: &[f64], fft: &Fft, floor_rel: f64) -> Vec<f64> {
     fft.inverse(&mut y);
     y.iter().map(|v| v.re).collect()
 }
+
+/// Length of the half-Hann fade closing a 48 kHz HRIR; other rates scale it with the rate.
+pub const FADE_TAPS: usize = 16;
 
 /// Half-Hann fade over the last `len` taps.
 pub fn fade_tail(h: &mut [f64], len: usize) {

@@ -1,16 +1,15 @@
 //! `cargo xtask hrtf`: converts a SADIE II SimpleFreeFieldHRIR SOFA file into the compact binary
 //! that `stage_core::hrtf` embeds.
 
-use crate::dsp::{self, Fft};
 use anyhow::{bail, ensure, Context, Result};
 use hdf5_pure::{AttrValue, File};
 use stage_core::hrtf::HrtfSet;
+use stage_core::minphase::{self, Fft, FADE_TAPS};
 use std::path::{Path, PathBuf};
 
 const N_FFT: usize = 4096;
 const AZ_COUNT: usize = 72;
 const DEFAULT_TAPS: usize = 128;
-const FADE_TAPS: usize = 16;
 const DEFAULT_OUT: &str = "crates/stage_core/data/hrtf.bin";
 const AZ_TOLERANCE_DEG: f64 = 1e-6;
 
@@ -251,8 +250,9 @@ fn convert(src: &Sofa, taps: usize) -> Result<HrtfSet> {
     let mut dirs = Vec::with_capacity(order.len());
     for &i in &order {
         let (l, r) = (src.ear(i, 0), src.ear(i, 1));
-        let lag =
-            |l: &[f64], r: &[f64]| dsp::itd_samples(l, r, src.fs, &fft, 750.0, 1500.0, max_lag);
+        let lag = |l: &[f64], r: &[f64]| {
+            minphase::itd_samples(l, r, src.fs, &fft, 750.0, 1500.0, max_lag)
+        };
         let lag_raw = lag(l, r);
         let left = process_ear(l, taps, &fft, src.fs, &mut report);
         let right = process_ear(r, taps, &fft, src.fs, &mut report);
@@ -260,7 +260,7 @@ fn convert(src: &Sofa, taps: usize) -> Result<HrtfSet> {
         // only the remainder is stored; storing lag_raw would count that part twice.
         let lag_min = lag(&left, &right);
         let itd = lag_raw - lag_min;
-        let model_err = lag(&left, &dsp::delay(&right, itd, &fft)) - lag_raw;
+        let model_err = lag(&left, &minphase::delay(&right, itd, &fft)) - lag_raw;
         dirs.push(Direction {
             left,
             right,
@@ -292,7 +292,7 @@ fn convert(src: &Sofa, taps: usize) -> Result<HrtfSet> {
 fn process_ear(ir: &[f64], taps: usize, fft: &Fft, fs: f64, report: &mut Report) -> Vec<f64> {
     let orig = fft.spectrum(ir);
     let peak = orig.iter().map(|v| v.norm()).fold(0.0, f64::max);
-    let full = dsp::min_phase(ir, fft, 1e-5);
+    let full = minphase::min_phase(ir, fft, 1e-5);
 
     let min_spec = fft.spectrum(&full);
     let bin_hz = fs / fft.n as f64;
@@ -309,7 +309,7 @@ fn process_ear(ir: &[f64], taps: usize, fft: &Fft, fs: f64, report: &mut Report)
     report.tail_db = report.tail_db.max(10.0 * (tail / total).max(1e-30).log10());
 
     let mut h = full[..taps].to_vec();
-    dsp::fade_tail(&mut h, FADE_TAPS);
+    minphase::fade_tail(&mut h, FADE_TAPS);
 
     let trunc_spec = fft.spectrum(&h);
     for centre in third_octave_centres() {

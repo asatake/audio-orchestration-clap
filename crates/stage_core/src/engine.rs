@@ -1,5 +1,8 @@
+use crate::binaural::BinauralRenderer;
+use crate::hrtf_bank::HrtfBank;
 use crate::mixer::Mixer;
-use crate::scene::{compute_gains, Scene, NUM_LISTENERS, NUM_SOURCES};
+use crate::scene::{compute_binaural, compute_gains, Scene, NUM_LISTENERS, NUM_SOURCES};
+use std::sync::Arc;
 
 /// Internal block length. Every render step works on exactly this many samples regardless of
 /// the host block size.
@@ -7,41 +10,54 @@ pub const BLOCK: usize = 128;
 
 type Fifo<const N: usize> = [[[f32; BLOCK]; 2]; N];
 
-/// Runs the mixer on fixed blocks of [`BLOCK`] samples fed from the host stream, so the host
-/// block size does not matter and the latency is always exactly [`Engine::LATENCY_SAMPLES`].
+/// Renders stereo and binaural listeners on fixed blocks of [`BLOCK`] samples fed from the host
+/// stream, so the host block size does not matter and the latency is always exactly
+/// [`Engine::latency_samples`], whatever the listeners' modes.
 pub struct Engine {
     mixer: Mixer,
+    binaural: BinauralRenderer,
     input: Box<Fifo<NUM_SOURCES>>,
     output: Box<Fifo<NUM_LISTENERS>>,
     /// Write position inside the current internal block; also the read position of the output
     /// FIFO, which holds the previous block's result.
     pos: usize,
-}
-
-impl Default for Engine {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Delays the stereo mix by the binaural filters' pre-delay so both modes line up.
+    stereo_delay: [[Vec<f32>; 2]; NUM_LISTENERS],
+    stereo_delay_pos: usize,
 }
 
 impl Engine {
-    pub const LATENCY_SAMPLES: u32 = BLOCK as u32;
-
-    /// Allocates the FIFOs; must not be called on the audio thread.
-    pub fn new() -> Self {
+    /// Allocates the FIFOs and the renderer; must not be called on the audio thread.
+    pub fn new(bank: Arc<HrtfBank>) -> Self {
+        let delay = bank.pre_delay();
         Self {
             mixer: Mixer::new(),
+            binaural: BinauralRenderer::new(bank),
             input: Box::new([[[0.0; BLOCK]; 2]; NUM_SOURCES]),
             output: Box::new([[[0.0; BLOCK]; 2]; NUM_LISTENERS]),
             pos: 0,
+            stereo_delay: std::array::from_fn(|_| [vec![0.0; delay], vec![0.0; delay]]),
+            stereo_delay_pos: 0,
         }
+    }
+
+    /// Samples between an input and the same sample's rendering in either mode: one internal
+    /// block plus the binaural filters' pre-delay.
+    pub fn latency_samples(&self) -> u32 {
+        (BLOCK + self.stereo_delay[0][0].len()) as u32
     }
 
     pub fn reset(&mut self) {
         self.input.iter_mut().flatten().for_each(|c| c.fill(0.0));
         self.output.iter_mut().flatten().for_each(|c| c.fill(0.0));
         self.pos = 0;
+        self.stereo_delay
+            .iter_mut()
+            .flatten()
+            .for_each(|d| d.fill(0.0));
+        self.stereo_delay_pos = 0;
         self.mixer.reset();
+        self.binaural.reset();
     }
 
     /// Same slice contract as `Mixer::process`: missing or short inputs are silence, outputs are
@@ -93,8 +109,8 @@ impl Engine {
         }
     }
 
-    /// One internal block. A per-block binaural render slots in here, reading the same input
-    /// FIFO and writing the same output FIFO.
+    /// The mixer overwrites the output FIFO (binaural listeners get silence from it), then the
+    /// binaural renderer adds to it.
     fn render_block(&mut self, scene: &Scene) {
         self.mixer.set_target(&compute_gains(scene));
         let inputs: [[&[f32]; 2]; NUM_SOURCES] =
@@ -106,12 +122,42 @@ impl Engine {
             [&mut c0[..], &mut c1[..]],
         ];
         self.mixer.process(&inputs, &mut outputs, BLOCK);
+        self.delay_stereo();
+        self.binaural
+            .render_block(&compute_binaural(scene), &self.input, &mut self.output);
     }
 }
 
-#[cfg(test)]
+impl Engine {
+    fn delay_stereo(&mut self) {
+        let len = self.stereo_delay[0][0].len();
+        if len == 0 {
+            return;
+        }
+        for (line, block) in self
+            .stereo_delay
+            .iter_mut()
+            .flatten()
+            .zip(self.output.iter_mut().flatten())
+        {
+            let mut pos = self.stereo_delay_pos;
+            for x in block.iter_mut() {
+                std::mem::swap(x, &mut line[pos]);
+                pos = (pos + 1) % len;
+            }
+        }
+        self.stereo_delay_pos = (self.stereo_delay_pos + BLOCK) % len;
+    }
+}
+
+#[cfg(all(test, feature = "embedded"))]
 mod tests {
     use super::*;
+    use crate::test_util::noise;
+
+    fn new_engine() -> Engine {
+        Engine::new(HrtfBank::shared(48_000.0))
+    }
 
     const LEN: usize = 1000;
 
@@ -126,16 +172,6 @@ mod tests {
         scene.listeners[1].on = true;
         scene.listeners[1].x = 5.0;
         scene
-    }
-
-    fn noise(seed: u32, len: usize) -> Vec<f32> {
-        let mut x = seed;
-        (0..len)
-            .map(|_| {
-                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
-                (x >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-            })
-            .collect()
     }
 
     type Out = [Vec<f32>; 6];
@@ -174,26 +210,27 @@ mod tests {
     }
 
     #[test]
-    fn impulse_emerges_exactly_one_block_later() {
+    fn impulse_emerges_exactly_one_latency_later() {
+        let lat = new_engine().latency_samples() as usize;
         let scene = scene();
         let gains = compute_gains(&scene);
         let mut impulse = vec![0.0f32; 3 * BLOCK];
         impulse[10] = 1.0;
         let silence = vec![0.0f32; impulse.len()];
         let inputs = [[&silence[..], &silence[..]], [&impulse[..], &impulse[..]]];
-        let mut engine = Engine::new();
+        let mut engine = new_engine();
         let out = run(&mut engine, &scene, &inputs, impulse.len(), 64, 0.0);
 
         for l in 0..NUM_LISTENERS {
             for oc in 0..2 {
                 let ch = &out[l * 2 + oc];
                 let expected = gains[1][l][0][oc] + gains[1][l][1][oc];
-                assert!(ch[..10 + BLOCK].iter().all(|&v| v == 0.0));
-                assert_eq!(ch[10 + BLOCK], expected);
-                assert!(ch[10 + BLOCK + 1..].iter().all(|&v| v == 0.0));
+                assert!(ch[..10 + lat].iter().all(|&v| v == 0.0));
+                assert_eq!(ch[10 + lat], expected);
+                assert!(ch[10 + lat + 1..].iter().all(|&v| v == 0.0));
             }
         }
-        assert!(out[0][10 + BLOCK] != 0.0);
+        assert!(out[0][10 + lat] != 0.0);
     }
 
     #[test]
@@ -202,20 +239,21 @@ mod tests {
         let a = noise(1, LEN);
         let b = noise(2, LEN);
         let inputs = [[&a[..], &b[..]], [&b[..], &a[..]]];
-        let reference = run(&mut Engine::new(), &scene, &inputs, LEN, LEN, 0.0);
+        let reference = run(&mut new_engine(), &scene, &inputs, LEN, LEN, 0.0);
         for chunk in [1, 37, 128, 300] {
-            let out = run(&mut Engine::new(), &scene, &inputs, LEN, chunk, 0.0);
+            let out = run(&mut new_engine(), &scene, &inputs, LEN, chunk, 0.0);
             assert_eq!(out, reference, "chunk size {chunk}");
         }
     }
 
     #[test]
-    fn static_scene_equals_mixer_delayed_by_one_block() {
+    fn static_scene_equals_mixer_delayed_by_the_latency() {
+        let lat = new_engine().latency_samples() as usize;
         let scene = scene();
         let a = noise(3, LEN);
         let b = noise(4, LEN);
         let inputs = [[&a[..], &b[..]], [&b[..], &a[..]]];
-        let out = run(&mut Engine::new(), &scene, &inputs, LEN, 100, 0.0);
+        let out = run(&mut new_engine(), &scene, &inputs, LEN, 100, 0.0);
 
         let mut mixer = Mixer::new();
         mixer.set_target(&compute_gains(&scene));
@@ -229,8 +267,8 @@ mod tests {
         mixer.process(&inputs, &mut outs, LEN);
 
         for (got, want) in out.iter().zip(&expected) {
-            assert!(got[..BLOCK].iter().all(|&v| v == 0.0));
-            assert_eq!(got[BLOCK..], want[..LEN - BLOCK]);
+            assert!(got[..lat].iter().all(|&v| v == 0.0));
+            assert_eq!(got[lat..], want[..LEN - lat]);
         }
     }
 
@@ -239,15 +277,16 @@ mod tests {
         let scene = scene();
         let a = noise(5, LEN);
         let inputs = [[&a[..], &a[..]]];
-        let out = run(&mut Engine::new(), &scene, &inputs, LEN, 77, f32::NAN);
+        let out = run(&mut new_engine(), &scene, &inputs, LEN, 77, f32::NAN);
         assert!(out.iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]
     fn missing_and_short_inputs_are_silent() {
+        let lat = new_engine().latency_samples() as usize;
         let scene = scene();
         let short = [1.0f32; 50];
-        let mut engine = Engine::new();
+        let mut engine = new_engine();
         let out = run(&mut engine, &scene, &[], LEN, 200, 0.0);
         assert!(out.iter().flatten().all(|&v| v == 0.0));
 
@@ -256,10 +295,10 @@ mod tests {
         let out = run(&mut engine, &scene, &inputs, LEN, 200, 0.0);
         let gains = compute_gains(&scene);
         let expected = gains[0][0][0][0] + gains[0][0][1][0];
-        assert_eq!(out[0][BLOCK], expected);
-        assert_eq!(out[0][BLOCK + 49], expected);
-        assert_eq!(out[0][BLOCK + 50], 0.0);
-        assert!(out[0][..BLOCK].iter().all(|&v| v == 0.0));
+        assert_eq!(out[0][lat], expected);
+        assert_eq!(out[0][lat + 49], expected);
+        assert_eq!(out[0][lat + 50], 0.0);
+        assert!(out[0][..lat].iter().all(|&v| v == 0.0));
     }
 
     #[test]
@@ -267,7 +306,7 @@ mod tests {
         let scene = scene();
         let a = noise(6, BLOCK);
         let inputs = [[&a[..], &a[..]]];
-        let mut engine = Engine::new();
+        let mut engine = new_engine();
         run(&mut engine, &scene, &inputs, BLOCK, BLOCK, 0.0);
         engine.reset();
         let out = run(&mut engine, &scene, &[], 2 * BLOCK, BLOCK, 0.0);
@@ -286,7 +325,7 @@ mod tests {
             [&mut [][..], &mut [][..]],
             [&mut [][..], &mut [][..]],
         ];
-        let mut engine = Engine::new();
+        let mut engine = new_engine();
         engine.process(&scene, &inputs, &mut outs, 300);
         assert!(me1[0][BLOCK..].iter().any(|&v| v != 0.0));
     }

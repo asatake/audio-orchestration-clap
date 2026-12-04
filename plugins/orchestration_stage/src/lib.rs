@@ -5,7 +5,7 @@ mod stage_view;
 
 use nice_plug::prelude::*;
 use params::StageParams;
-use stage_core::{Engine, NUM_SOURCES};
+use stage_core::{Engine, HrtfBank, NUM_SOURCES};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -21,14 +21,15 @@ const INPUT_NAMES: [&str; NUM_SOURCES] = [
 
 struct OrchestrationStage {
     params: Arc<StageParams>,
-    engine: Engine,
+    /// Built in `activate`, once the sample rate is known, with the sample rate it was built for.
+    engine: Option<(f32, Engine)>,
 }
 
 impl Default for OrchestrationStage {
     fn default() -> Self {
         Self {
             params: Arc::new(StageParams::default()),
-            engine: Engine::new(),
+            engine: None,
         }
     }
 }
@@ -87,16 +88,25 @@ impl Plugin for OrchestrationStage {
     fn activate(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
-        _buffer_config: &BufferConfig,
+        buffer_config: &BufferConfig,
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
-        context.set_latency_samples(Engine::LATENCY_SAMPLES);
-        self.engine.reset();
+        let rate = buffer_config.sample_rate;
+        let engine = match &mut self.engine {
+            Some((built_for, engine)) if *built_for == rate => {
+                engine.reset();
+                engine
+            }
+            slot => &mut slot.insert((rate, Engine::new(HrtfBank::shared(rate)))).1,
+        };
+        context.set_latency_samples(engine.latency_samples());
         true
     }
 
     fn reset(&mut self) {
-        self.engine.reset();
+        if let Some((_, engine)) = &mut self.engine {
+            engine.reset();
+        }
     }
 
     fn process(
@@ -121,12 +131,13 @@ impl Plugin for OrchestrationStage {
             .next()
             .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
         let me1 = stereo_out(buffer.as_slice());
-        self.engine.process(
-            &self.params.to_scene(),
-            &inputs,
-            &mut [me1, me2, me3],
-            samples,
-        );
+        let mut outputs = [me1, me2, me3];
+        match &mut self.engine {
+            Some((_, engine)) => {
+                engine.process(&self.params.to_scene(), &inputs, &mut outputs, samples)
+            }
+            None => outputs.iter_mut().flatten().for_each(|ch| ch.fill(0.0)),
+        }
 
         ProcessStatus::Normal
     }
