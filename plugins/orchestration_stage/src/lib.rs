@@ -5,7 +5,7 @@ mod stage_view;
 
 use nice_plug::prelude::*;
 use params::StageParams;
-use stage_core::{compute_gains, Mixer, NUM_SOURCES};
+use stage_core::{Engine, NUM_SOURCES};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -21,14 +21,14 @@ const INPUT_NAMES: [&str; NUM_SOURCES] = [
 
 struct OrchestrationStage {
     params: Arc<StageParams>,
-    mixer: Mixer,
+    engine: Engine,
 }
 
 impl Default for OrchestrationStage {
     fn default() -> Self {
         Self {
             params: Arc::new(StageParams::default()),
-            mixer: Mixer::new(),
+            engine: Engine::new(),
         }
     }
 }
@@ -42,7 +42,7 @@ fn stereo_in<'a>(chs: &'a [&mut [f32]]) -> [&'a [f32]; 2] {
 }
 
 /// Views a buffer's channels as a stereo pair of outputs; missing channels become empty slices,
-/// which the mixer skips.
+/// which the engine skips.
 fn stereo_out<'a>(chs: &'a mut [&mut [f32]]) -> [&'a mut [f32]; 2] {
     let mut it = chs.iter_mut();
     let l: &mut [f32] = it.next().map_or(&mut [], |c| &mut **c);
@@ -88,14 +88,15 @@ impl Plugin for OrchestrationStage {
         &mut self,
         _audio_io_layout: &AudioIOLayout,
         _buffer_config: &BufferConfig,
-        _context: &mut impl ActivateContext<Self>,
+        context: &mut impl ActivateContext<Self>,
     ) -> bool {
-        self.mixer.reset();
+        context.set_latency_samples(Engine::LATENCY_SAMPLES);
+        self.engine.reset();
         true
     }
 
     fn reset(&mut self) {
-        self.mixer.reset();
+        self.engine.reset();
     }
 
     fn process(
@@ -105,9 +106,6 @@ impl Plugin for OrchestrationStage {
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let samples = buffer.samples();
-
-        self.mixer
-            .set_target(&compute_gains(&self.params.to_scene()));
 
         let silence: &[f32] = &[];
         let mut inputs = [[silence; 2]; NUM_SOURCES];
@@ -123,7 +121,12 @@ impl Plugin for OrchestrationStage {
             .next()
             .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
         let me1 = stereo_out(buffer.as_slice());
-        self.mixer.process(&inputs, &mut [me1, me2, me3], samples);
+        self.engine.process(
+            &self.params.to_scene(),
+            &inputs,
+            &mut [me1, me2, me3],
+            samples,
+        );
 
         ProcessStatus::Normal
     }
