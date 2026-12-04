@@ -1,6 +1,5 @@
 mod editor;
 mod params;
-#[allow(dead_code)]
 mod stage_geom;
 mod stage_view;
 

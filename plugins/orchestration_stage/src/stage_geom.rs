@@ -140,7 +140,7 @@ pub fn wrap_deg(deg: f32) -> f32 {
 }
 
 /// Screen-space unit vectors of the width axis and the depth axis (world y is flipped).
-fn screen_axes(yaw_deg: f32) -> (Pt, Pt) {
+pub fn screen_axes(yaw_deg: f32) -> (Pt, Pt) {
     let (s, c) = yaw_deg.to_radians().sin_cos();
     ((c, s), (s, -c))
 }
