@@ -96,6 +96,23 @@ fn lowpass_gain(f: f64, pass_hz: f64, stop_hz: f64) -> f64 {
     }
 }
 
+/// Delays `x` by `delay` samples (fractional, may be negative) as a phase ramp over the full
+/// FFT length, which is how the plugin applies the stored ITD.
+pub fn delay(x: &[f64], delay: f64, fft: &Fft) -> Vec<f64> {
+    let n = fft.n;
+    let mut s = fft.spectrum(x);
+    for (k, v) in s.iter_mut().enumerate() {
+        let bin = if k <= n / 2 {
+            k as f64
+        } else {
+            k as f64 - n as f64
+        };
+        *v *= C64::from_polar(1.0, -2.0 * PI * bin * delay / n as f64);
+    }
+    fft.inverse(&mut s);
+    s.iter().map(|v| v.re).collect()
+}
+
 /// Interaural delay in samples (positive when the right ear lags), from the peak of the
 /// cross-correlation of both ears band-limited to `stop_hz`. Thresholding the onset instead is
 /// unusable because the equalised SADIE responses ring before the main peak.
@@ -159,21 +176,6 @@ mod tests {
         assert!(h[1..].iter().all(|v| v.abs() < 1e-6));
     }
 
-    fn delayed(ir: &[f64], delay: f64, fft: &Fft) -> Vec<f64> {
-        let n = fft.n;
-        let mut s = fft.spectrum(ir);
-        for (k, v) in s.iter_mut().enumerate() {
-            let bin = if k <= n / 2 {
-                k as f64
-            } else {
-                k as f64 - n as f64
-            };
-            *v *= C64::from_polar(1.0, -2.0 * PI * bin * delay / n as f64);
-        }
-        fft.inverse(&mut s);
-        s.iter().map(|v| v.re).collect()
-    }
-
     #[test]
     fn itd_recovers_a_fractional_delay() {
         let fft = Fft::new(4096);
@@ -183,10 +185,10 @@ mod tests {
                 (-t * t).exp() * (1.0 + 0.3 * (t * 1.7).sin())
             })
             .collect();
-        for delay in [7.3, -7.3, 0.0, 39.4] {
-            let right = delayed(&left, delay, &fft);
+        for samples in [7.3, -7.3, 0.0, 39.4] {
+            let right = delay(&left, samples, &fft);
             let got = itd_samples(&left, &right, 48_000.0, &fft, 750.0, 1500.0, 72);
-            assert!((got - delay).abs() < 0.2, "{got} vs {delay}");
+            assert!((got - samples).abs() < 0.2, "{got} vs {samples}");
         }
     }
 }

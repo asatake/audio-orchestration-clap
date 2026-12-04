@@ -18,6 +18,7 @@ const MAX_MIN_PHASE_ERR_DB: f64 = 0.1;
 const MAX_TRUNCATION_ERR_DB: f64 = 1.5;
 const MAX_ITD_S: f64 = 1.0e-3;
 const MAX_ITD_JUMP_SAMPLES: f64 = 6.0;
+const MAX_MODEL_LAG_ERR_SAMPLES: f64 = 0.5;
 
 pub struct Args {
     sofa: PathBuf,
@@ -214,7 +215,12 @@ struct Report {
 struct Direction {
     left: Vec<f64>,
     right: Vec<f64>,
+    /// Stored ITD in samples: the raw interaural lag minus the lag the min-phase pair already has.
     itd_samples: f64,
+    lag_min: f64,
+    /// Difference between the raw lag and the lag of the played model (min-phase pair with the
+    /// stored ITD applied).
+    model_err: f64,
 }
 
 fn convert(src: &Sofa, taps: usize) -> Result<HrtfSet> {
@@ -245,11 +251,22 @@ fn convert(src: &Sofa, taps: usize) -> Result<HrtfSet> {
     let mut dirs = Vec::with_capacity(order.len());
     for &i in &order {
         let (l, r) = (src.ear(i, 0), src.ear(i, 1));
-        let itd = dsp::itd_samples(l, r, src.fs, &fft, 750.0, 1500.0, max_lag);
+        let lag =
+            |l: &[f64], r: &[f64]| dsp::itd_samples(l, r, src.fs, &fft, 750.0, 1500.0, max_lag);
+        let lag_raw = lag(l, r);
+        let left = process_ear(l, taps, &fft, src.fs, &mut report);
+        let right = process_ear(r, taps, &fft, src.fs, &mut report);
+        // Minimum-phase conversion keeps part of the interaural delay in the pair itself, so
+        // only the remainder is stored; storing lag_raw would count that part twice.
+        let lag_min = lag(&left, &right);
+        let itd = lag_raw - lag_min;
+        let model_err = lag(&left, &dsp::delay(&right, itd, &fft)) - lag_raw;
         dirs.push(Direction {
-            left: process_ear(l, taps, &fft, src.fs, &mut report),
-            right: process_ear(r, taps, &fft, src.fs, &mut report),
+            left,
+            right,
             itd_samples: itd,
+            lag_min,
+            model_err,
         });
     }
 
@@ -361,6 +378,10 @@ fn check_and_print(
         }
     }
 
+    let mut lag_min: Vec<f64> = dirs.iter().map(|d| d.lag_min.abs()).collect();
+    lag_min.sort_by(f64::total_cmp);
+    let worst_model_err = dirs.iter().map(|d| d.model_err.abs()).fold(0.0, f64::max);
+
     let equator = grid.rings.iter().position(|(el, _)| el.abs() < 1e-3);
     let equator = equator.context("no ring at elevation 0")?;
     let right = itd_ms(index(equator, AZ_COUNT / 4));
@@ -394,6 +415,14 @@ fn check_and_print(
         MAX_ITD_S * 1e3
     );
     println!(
+        "  interaural lag kept by the min-phase pair: worst {:.2} / median {:.2} samples (|lag|)",
+        lag_min.last().unwrap_or(&0.0),
+        percentile(&lag_min, 0.5)
+    );
+    println!(
+        "  model lag (min-phase + stored ITD) vs raw: worst {worst_model_err:.3} samples (limit {MAX_MODEL_LAG_ERR_SAMPLES})"
+    );
+    println!(
         "  ITD max neighbour jump {max_jump:.2} samples (limit {MAX_ITD_JUMP_SAMPLES}); max antisymmetry error on el 0 {:.2} samples ({:.3} ms)",
         antisym,
         antisym / fs * 1e3
@@ -408,6 +437,10 @@ fn check_and_print(
     ensure!(
         right < 0.0 && left > 0.0,
         "ITD sign is wrong: az 90 must be negative and az 270 positive"
+    );
+    ensure!(
+        worst_model_err <= MAX_MODEL_LAG_ERR_SAMPLES,
+        "model interaural lag deviates from the raw lag"
     );
     ensure!(
         max_jump <= MAX_ITD_JUMP_SAMPLES,
