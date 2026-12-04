@@ -5,7 +5,7 @@ use crate::params::{
     StageParams, LISTENER_X_RANGE, LISTENER_Y_RANGE, SOURCE_SIZE_RANGE, SOURCE_X_RANGE,
     SOURCE_Y_RANGE,
 };
-use crate::stage_geom::{self as geom, Handle, Hit, Pt, Shape, Transform};
+use crate::stage_geom::{self as geom, Handle, Hit, MeGeom, Pt, Shape, Target, Transform};
 use egui::{
     epaint::PathStroke, Align2, Color32, CursorIcon, FontId, Pos2, Sense, Stroke, Ui, Vec2,
 };
@@ -47,6 +47,7 @@ fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
         y: s.y.value(),
         w: s.w.value(),
         d: s.d.value(),
+        yaw_deg: 0.0,
     })
 }
 
@@ -110,7 +111,7 @@ fn apply_drag(
         Drag::Handle { index, handle } => {
             let s = &params.sources[index];
             let center = (s.x.value(), s.y.value());
-            let size = geom::resize(handle, center, pointer, SOURCE_SIZE_RANGE, grid);
+            let size = geom::resize(handle, center, pointer, 0.0, SOURCE_SIZE_RANGE, grid);
             set(
                 setter,
                 if handle.is_horizontal() { &s.w } else { &s.d },
@@ -193,6 +194,11 @@ impl StageView {
         let centers: Vec<Option<Pt>> = (0..params.listeners.len())
             .map(|i| listener_center(params, i))
             .collect();
+        let mes: Vec<Option<MeGeom>> = centers
+            .iter()
+            .map(|c| c.map(|(x, y)| MeGeom { x, y, yaw_deg: 0.0 }))
+            .collect();
+        let selected = self.selected.map(Target::Source);
         if self.selected.is_some_and(|i| shapes[i].is_none()) {
             self.selected = None;
         }
@@ -208,12 +214,12 @@ impl StageView {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some(origin) = origin.map(pt) {
                 let world = tf.to_world(origin);
-                let drag = match geom::hit_test(&tf, &shapes, self.selected, origin) {
-                    Some(Hit::Handle(index, handle)) => {
+                let drag = match geom::hit_test(&tf, &shapes, &mes, selected, origin) {
+                    Some(Hit::SourceHandle(index, handle)) => {
                         self.selected = Some(index);
                         Some(Drag::Handle { index, handle })
                     }
-                    Some(Hit::Body(index)) => {
+                    Some(Hit::Source(index)) => {
                         self.selected = Some(index);
                         let s = shapes[index].expect("hit sources are enabled");
                         Some(Drag::Source {
@@ -221,13 +227,14 @@ impl StageView {
                             grab: (world.0 - s.x, world.1 - s.y),
                         })
                     }
-                    None => geom::hit_me(&tf, &centers, origin).map(|index| {
+                    Some(Hit::Me(index)) => {
                         let c = centers[index].expect("hit listeners are enabled");
-                        Drag::Listener {
+                        Some(Drag::Listener {
                             index,
                             grab: (world.0 - c.0, world.1 - c.1),
-                        }
-                    }),
+                        })
+                    }
+                    _ => None,
                 };
                 if let Some(drag) = drag {
                     begin_drag(setter, params, drag);
@@ -245,9 +252,9 @@ impl StageView {
 
         if response.clicked() {
             if let Some(p) = response.interact_pointer_pos().map(pt) {
-                self.selected = match geom::hit_test(&tf, &shapes, self.selected, p) {
-                    Some(Hit::Handle(i, _) | Hit::Body(i)) => Some(i),
-                    None => None,
+                self.selected = match geom::hit_test(&tf, &shapes, &mes, selected, p) {
+                    Some(Hit::SourceHandle(i, _) | Hit::Source(i)) => Some(i),
+                    _ => None,
                 };
             }
         }
@@ -258,25 +265,25 @@ impl StageView {
             .filter(|_| self.drag.is_none())
             .map(|p| {
                 (
-                    geom::hit_test(&tf, &shapes, self.selected, p),
-                    geom::hit_me(&tf, &centers, p),
-                    geom::hovered_source(&tf, &shapes, p),
+                    geom::hit_test(&tf, &shapes, &mes, selected, p),
+                    geom::hovered(&tf, &shapes, &mes, p),
                 )
             });
         let cursor = match (self.drag, hover) {
             (Some(Drag::Handle { handle, .. }), _) => resize_cursor(handle),
             (Some(_), _) => CursorIcon::Grabbing,
-            (None, Some((Some(Hit::Handle(_, h)), _, _))) => resize_cursor(h),
-            (None, Some((Some(Hit::Body(_)), _, _))) | (None, Some((None, Some(_), _))) => {
-                CursorIcon::Grab
-            }
+            (None, Some((Some(Hit::SourceHandle(_, h)), _))) => resize_cursor(h),
+            (None, Some((Some(Hit::Source(_) | Hit::Me(_)), _))) => CursorIcon::Grab,
             _ => CursorIcon::Default,
         };
         if cursor != CursorIcon::Default {
             ui.ctx().set_cursor_icon(cursor);
         }
 
-        let hovered_source = hover.and_then(|(_, _, h)| h);
+        let hovered_source = hover.and_then(|(_, h)| match h {
+            Some(Target::Source(i)) => Some(i),
+            _ => None,
+        });
         let handles_for = match self.drag {
             Some(Drag::Handle { index, .. } | Drag::Source { index, .. }) => Some(index),
             _ => hovered_source,
