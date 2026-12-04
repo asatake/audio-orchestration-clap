@@ -2,12 +2,13 @@
 //! parameter gestures and paints the result.
 
 use crate::params::{
-    StageParams, LISTENER_X_RANGE, LISTENER_Y_RANGE, SOURCE_SIZE_RANGE, SOURCE_X_RANGE,
-    SOURCE_Y_RANGE,
+    StageParams, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
+    SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
 };
-use crate::stage_geom::{self as geom, Handle, Hit, Pt, Shape, Transform};
+use crate::stage_geom::{self as geom, Handle, Hit, MeGeom, Pt, Shape, Target, Transform};
 use egui::{
-    epaint::PathStroke, Align2, Color32, CursorIcon, FontId, Pos2, Sense, Stroke, Ui, Vec2,
+    epaint::PathStroke, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense,
+    Stroke, Ui, Vec2,
 };
 use nice_plug::prelude::*;
 use std::f32::consts::TAU;
@@ -15,21 +16,48 @@ use std::f32::consts::TAU;
 const SOURCE_FILL: Color32 = Color32::from_rgb(0xff, 0xff, 0x99);
 const LISTENER_FILL: Color32 = Color32::from_rgb(0x99, 0xcc, 0xff);
 const SELECTION: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
+const MARK_FILL: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x6e);
+const BADGE_STEREO: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xd8);
+const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xff, 0xa0, 0x30);
+const LABEL_GREY: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
 const HANDLE_SIZE: f32 = 4.0;
+const YAW_STEP_DEG: f32 = 15.0;
 
 /// What the pointer is currently dragging. Every variant has had `begin_set_parameter` called on
 /// the parameters it touches and must be closed with `end_drag`.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
-    Source { index: usize, grab: Pt },
-    Handle { index: usize, handle: Handle },
-    Listener { index: usize, grab: Pt },
+    Source {
+        index: usize,
+        grab: Pt,
+    },
+    Handle {
+        index: usize,
+        handle: Handle,
+    },
+    SourceYaw {
+        index: usize,
+    },
+    Listener {
+        index: usize,
+        grab: Pt,
+    },
+    ListenerYaw {
+        index: usize,
+    },
+    Height {
+        target: Target,
+        z0: f32,
+        press_y: f32,
+    },
 }
 
 #[derive(Default)]
 pub struct StageView {
-    pub selected: Option<usize>,
+    pub selected: Option<Target>,
     drag: Option<Drag>,
+    /// Button that opened `drag`; the gesture ends when this one is released.
+    drag_button: Option<PointerButton>,
 }
 
 fn pt(p: Pos2) -> Pt {
@@ -47,62 +75,86 @@ fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
         y: s.y.value(),
         w: s.w.value(),
         d: s.d.value(),
+        yaw_deg: s.yaw.value(),
     })
 }
 
-fn listener_center(params: &StageParams, i: usize) -> Option<Pt> {
+fn listener_geom(params: &StageParams, i: usize) -> Option<MeGeom> {
     let l = &params.listeners[i];
-    l.on.value().then(|| (l.x.value(), l.y.value()))
+    l.on.value().then(|| MeGeom {
+        x: l.x.value(),
+        y: l.y.value(),
+        yaw_deg: l.yaw.value(),
+    })
 }
 
 fn set(setter: &ParamSetter, param: &FloatParam, value: f32) {
     setter.set_parameter(param, value);
 }
 
-fn begin_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
+fn height_param(params: &StageParams, target: Target) -> &FloatParam {
+    match target {
+        Target::Source(i) => &params.sources[i].z,
+        Target::Me(k) => &params.listeners[k].z,
+    }
+}
+
+fn height_range(target: Target) -> (f32, f32) {
+    match target {
+        Target::Source(_) => SOURCE_Z_RANGE,
+        Target::Me(_) => LISTENER_Z_RANGE,
+    }
+}
+
+fn drag_params(params: &StageParams, drag: Drag) -> Vec<&FloatParam> {
     match drag {
         Drag::Source { index, .. } => {
-            setter.begin_set_parameter(&params.sources[index].x);
-            setter.begin_set_parameter(&params.sources[index].y);
+            vec![&params.sources[index].x, &params.sources[index].y]
         }
         Drag::Handle { index, handle } => {
             let s = &params.sources[index];
-            setter.begin_set_parameter(if handle.is_horizontal() { &s.w } else { &s.d });
+            vec![if handle.is_horizontal() { &s.w } else { &s.d }]
         }
+        Drag::SourceYaw { index } => vec![&params.sources[index].yaw],
         Drag::Listener { index, .. } => {
-            setter.begin_set_parameter(&params.listeners[index].x);
-            setter.begin_set_parameter(&params.listeners[index].y);
+            vec![&params.listeners[index].x, &params.listeners[index].y]
         }
+        Drag::ListenerYaw { index } => vec![&params.listeners[index].yaw],
+        Drag::Height { target, .. } => vec![height_param(params, target)],
+    }
+}
+
+fn begin_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
+    for p in drag_params(params, drag) {
+        setter.begin_set_parameter(p);
     }
 }
 
 fn end_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
-    match drag {
-        Drag::Source { index, .. } => {
-            setter.end_set_parameter(&params.sources[index].x);
-            setter.end_set_parameter(&params.sources[index].y);
-        }
-        Drag::Handle { index, handle } => {
-            let s = &params.sources[index];
-            setter.end_set_parameter(if handle.is_horizontal() { &s.w } else { &s.d });
-        }
-        Drag::Listener { index, .. } => {
-            setter.end_set_parameter(&params.listeners[index].x);
-            setter.end_set_parameter(&params.listeners[index].y);
-        }
+    for p in drag_params(params, drag).into_iter().rev() {
+        setter.end_set_parameter(p);
     }
+}
+
+/// Snap settings of the current frame: `grid` for positions, sizes and heights, `step` for yaw.
+#[derive(Clone, Copy)]
+struct Snap {
+    grid: Option<f32>,
+    step: Option<f32>,
 }
 
 fn apply_drag(
     setter: &ParamSetter,
     params: &StageParams,
+    tf: &Transform,
     drag: Drag,
-    pointer: Pt,
-    grid: Option<f32>,
+    pointer_screen: Pt,
+    snap: Snap,
 ) {
+    let pointer = tf.to_world(pointer_screen);
     match drag {
         Drag::Source { index, grab } => {
-            let (x, y) = geom::drag_to(pointer, grab, SOURCE_X_RANGE, SOURCE_Y_RANGE, grid);
+            let (x, y) = geom::drag_to(pointer, grab, SOURCE_X_RANGE, SOURCE_Y_RANGE, snap.grid);
             let s = &params.sources[index];
             set(setter, &s.x, x);
             set(setter, &s.y, y);
@@ -110,25 +162,105 @@ fn apply_drag(
         Drag::Handle { index, handle } => {
             let s = &params.sources[index];
             let center = (s.x.value(), s.y.value());
-            let size = geom::resize(handle, center, pointer, SOURCE_SIZE_RANGE, grid);
+            let size = geom::resize(
+                handle,
+                center,
+                pointer,
+                s.yaw.value(),
+                SOURCE_SIZE_RANGE,
+                snap.grid,
+            );
             set(
                 setter,
                 if handle.is_horizontal() { &s.w } else { &s.d },
                 size,
             );
         }
+        Drag::SourceYaw { index } => {
+            let s = &params.sources[index];
+            let centre = (s.x.value(), s.y.value());
+            set(
+                setter,
+                &s.yaw,
+                geom::yaw_from_pointer(centre, pointer, snap.step),
+            );
+        }
         Drag::Listener { index, grab } => {
             let l = &params.listeners[index];
-            let (x, y) = geom::drag_to(pointer, grab, LISTENER_X_RANGE, LISTENER_Y_RANGE, grid);
+            let (x, y) =
+                geom::drag_to(pointer, grab, LISTENER_X_RANGE, LISTENER_Y_RANGE, snap.grid);
             set(setter, &l.x, x);
             set(setter, &l.y, y);
         }
+        Drag::ListenerYaw { index } => {
+            let l = &params.listeners[index];
+            let centre = (l.x.value(), l.y.value());
+            set(
+                setter,
+                &l.yaw,
+                geom::yaw_from_pointer(centre, pointer, snap.step),
+            );
+        }
+        Drag::Height {
+            target,
+            z0,
+            press_y,
+        } => {
+            let z = geom::height_drag(
+                z0,
+                press_y,
+                pointer_screen.1,
+                tf,
+                height_range(target),
+                snap.grid,
+            );
+            set(setter, height_param(params, target), z);
+        }
+    }
+}
+
+fn start_drag(
+    hit: Hit,
+    origin: Pt,
+    tf: &Transform,
+    params: &StageParams,
+    button: PointerButton,
+) -> Option<Drag> {
+    if button == PointerButton::Secondary {
+        let target = hit.target();
+        return Some(Drag::Height {
+            target,
+            z0: height_param(params, target).value(),
+            press_y: origin.1,
+        });
+    }
+    let world = tf.to_world(origin);
+    match hit {
+        Hit::SourceHandle(index, handle) => Some(Drag::Handle { index, handle }),
+        Hit::SourceRotate(index) => Some(Drag::SourceYaw { index }),
+        Hit::MeRotate(index) => Some(Drag::ListenerYaw { index }),
+        Hit::Source(index) => {
+            let s = &params.sources[index];
+            Some(Drag::Source {
+                index,
+                grab: (world.0 - s.x.value(), world.1 - s.y.value()),
+            })
+        }
+        Hit::Me(index) => {
+            let l = &params.listeners[index];
+            Some(Drag::Listener {
+                index,
+                grab: (world.0 - l.x.value(), world.1 - l.y.value()),
+            })
+        }
+        Hit::MeBadge(_) => None,
     }
 }
 
 impl StageView {
     /// Closes a gesture that is still open, e.g. when the editor goes away mid-drag.
     pub fn cancel_drag(&mut self, setter: &ParamSetter, params: &StageParams) {
+        self.drag_button = None;
         if let Some(drag) = self.drag.take() {
             end_drag(setter, params, drag);
         }
@@ -136,8 +268,11 @@ impl StageView {
 
     /// Disables the selected source, or the highest enabled one when nothing is selected.
     pub fn remove_source(&mut self, setter: &ParamSetter, params: &StageParams) {
-        let target = self
-            .selected
+        let selected = match self.selected {
+            Some(Target::Source(i)) => Some(i),
+            _ => None,
+        };
+        let target = selected
             .filter(|&i| params.sources[i].on.value())
             .or_else(|| {
                 (0..params.sources.len())
@@ -149,7 +284,7 @@ impl StageView {
             setter.begin_set_parameter(on);
             setter.set_parameter(on, false);
             setter.end_set_parameter(on);
-            if self.selected == Some(i) {
+            if self.selected == Some(Target::Source(i)) {
                 self.selected = None;
             }
         }
@@ -164,21 +299,31 @@ impl StageView {
         let occupied: Vec<Pt> = (0..params.sources.len())
             .filter_map(|j| source_shape(params, j))
             .map(|s| (s.x, s.y))
-            .chain((0..params.listeners.len()).filter_map(|j| listener_center(params, j)))
+            .chain(
+                (0..params.listeners.len())
+                    .filter_map(|j| listener_geom(params, j))
+                    .map(|m| (m.x, m.y)),
+            )
             .collect();
         let grid = params.snap_enabled().then(|| params.grid_spacing());
         let (x, y) = geom::free_spot(&occupied, SOURCE_X_RANGE, SOURCE_Y_RANGE, grid);
         let s = &params.sources[i];
         setter.begin_set_parameter(&s.x);
         setter.begin_set_parameter(&s.y);
+        setter.begin_set_parameter(&s.z);
+        setter.begin_set_parameter(&s.yaw);
         setter.begin_set_parameter(&s.on);
         setter.set_parameter(&s.x, x);
         setter.set_parameter(&s.y, y);
+        setter.set_parameter(&s.z, 0.0);
+        setter.set_parameter(&s.yaw, 0.0);
         setter.set_parameter(&s.on, true);
         setter.end_set_parameter(&s.on);
+        setter.end_set_parameter(&s.yaw);
+        setter.end_set_parameter(&s.z);
         setter.end_set_parameter(&s.y);
         setter.end_set_parameter(&s.x);
-        self.selected = Some(i);
+        self.selected = Some(Target::Source(i));
     }
 
     pub fn show(&mut self, ui: &mut Ui, setter: &ParamSetter, params: &StageParams) {
@@ -190,65 +335,67 @@ impl StageView {
         let shapes: Vec<Option<Shape>> = (0..params.sources.len())
             .map(|i| source_shape(params, i))
             .collect();
-        let centers: Vec<Option<Pt>> = (0..params.listeners.len())
-            .map(|i| listener_center(params, i))
+        let mes: Vec<Option<MeGeom>> = (0..params.listeners.len())
+            .map(|i| listener_geom(params, i))
             .collect();
-        if self.selected.is_some_and(|i| shapes[i].is_none()) {
+        let enabled = |t: Target| match t {
+            Target::Source(i) => shapes[i].is_some(),
+            Target::Me(k) => mes[k].is_some(),
+        };
+        if self.selected.is_some_and(|t| !enabled(t)) {
             self.selected = None;
         }
 
         // The button state is checked directly: the pointer may be released outside the canvas
         // or the window, where the response would not report the end of the drag.
-        let primary_down = ui.input(|i| i.pointer.primary_down());
-        if !primary_down {
-            self.cancel_drag(setter, params);
+        if let Some(button) = self.drag_button {
+            if !ui.input(|i| i.pointer.button_down(button)) {
+                self.cancel_drag(setter, params);
+            }
         }
 
-        if response.drag_started() {
+        let started_by = [PointerButton::Primary, PointerButton::Secondary]
+            .into_iter()
+            .find(|&b| response.drag_started_by(b));
+        if let (Some(button), None) = (started_by, self.drag) {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some(origin) = origin.map(pt) {
-                let world = tf.to_world(origin);
-                let drag = match geom::hit_test(&tf, &shapes, self.selected, origin) {
-                    Some(Hit::Handle(index, handle)) => {
-                        self.selected = Some(index);
-                        Some(Drag::Handle { index, handle })
+                if let Some(hit) = geom::hit_test(&tf, &shapes, &mes, self.selected, origin) {
+                    self.selected = Some(hit.target());
+                    if let Some(drag) = start_drag(hit, origin, &tf, params, button) {
+                        begin_drag(setter, params, drag);
+                        self.drag = Some(drag);
+                        self.drag_button = Some(button);
                     }
-                    Some(Hit::Body(index)) => {
-                        self.selected = Some(index);
-                        let s = shapes[index].expect("hit sources are enabled");
-                        Some(Drag::Source {
-                            index,
-                            grab: (world.0 - s.x, world.1 - s.y),
-                        })
-                    }
-                    None => geom::hit_me(&tf, &centers, origin).map(|index| {
-                        let c = centers[index].expect("hit listeners are enabled");
-                        Drag::Listener {
-                            index,
-                            grab: (world.0 - c.0, world.1 - c.1),
-                        }
-                    }),
-                };
-                if let Some(drag) = drag {
-                    begin_drag(setter, params, drag);
-                    self.drag = Some(drag);
                 }
             }
         }
 
+        let alt = ui.input(|i| i.modifiers.alt);
+        let snap_on = geom::snap_effective(params.snap_enabled(), alt);
+        let snap = Snap {
+            grid: snap_on.then(|| params.grid_spacing()),
+            step: snap_on.then_some(YAW_STEP_DEG),
+        };
         if let (Some(drag), Some(p)) = (self.drag, ui.input(|i| i.pointer.latest_pos())) {
-            let alt = ui.input(|i| i.modifiers.alt);
-            let grid =
-                geom::snap_effective(params.snap_enabled(), alt).then(|| params.grid_spacing());
-            apply_drag(setter, params, drag, tf.to_world(pt(p)), grid);
+            apply_drag(setter, params, &tf, drag, pt(p), snap);
         }
 
-        if response.clicked() {
+        let clicked = [PointerButton::Primary, PointerButton::Secondary]
+            .into_iter()
+            .find(|&b| response.clicked_by(b));
+        if let Some(button) = clicked {
             if let Some(p) = response.interact_pointer_pos().map(pt) {
-                self.selected = match geom::hit_test(&tf, &shapes, self.selected, p) {
-                    Some(Hit::Handle(i, _) | Hit::Body(i)) => Some(i),
-                    None => None,
-                };
+                match geom::hit_test(&tf, &shapes, &mes, self.selected, p) {
+                    Some(Hit::MeBadge(k)) if button == PointerButton::Primary => {
+                        let b = &params.listeners[k].binaural;
+                        setter.begin_set_parameter(b);
+                        setter.set_parameter(b, !b.value());
+                        setter.end_set_parameter(b);
+                        self.selected = Some(Target::Me(k));
+                    }
+                    hit => self.selected = hit.map(Hit::target),
+                }
             }
         }
 
@@ -258,101 +405,316 @@ impl StageView {
             .filter(|_| self.drag.is_none())
             .map(|p| {
                 (
-                    geom::hit_test(&tf, &shapes, self.selected, p),
-                    geom::hit_me(&tf, &centers, p),
-                    geom::hovered_source(&tf, &shapes, p),
+                    geom::hit_test(&tf, &shapes, &mes, self.selected, p),
+                    geom::hovered(&tf, &shapes, &mes, p),
                 )
             });
         let cursor = match (self.drag, hover) {
-            (Some(Drag::Handle { handle, .. }), _) => resize_cursor(handle),
-            (Some(_), _) => CursorIcon::Grabbing,
-            (None, Some((Some(Hit::Handle(_, h)), _, _))) => resize_cursor(h),
-            (None, Some((Some(Hit::Body(_)), _, _))) | (None, Some((None, Some(_), _))) => {
-                CursorIcon::Grab
+            (Some(Drag::Height { .. }), _) => CursorIcon::ResizeVertical,
+            (Some(Drag::Handle { index, handle }), _) => {
+                shapes[index].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, handle))
             }
+            (Some(_), _) => CursorIcon::Grabbing,
+            (None, Some((Some(hit), _))) => match hit {
+                Hit::SourceHandle(i, h) => {
+                    shapes[i].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, h))
+                }
+                Hit::MeBadge(_) => CursorIcon::PointingHand,
+                _ => CursorIcon::Grab,
+            },
             _ => CursorIcon::Default,
         };
         if cursor != CursorIcon::Default {
             ui.ctx().set_cursor_icon(cursor);
         }
 
-        let hovered_source = hover.and_then(|(_, _, h)| h);
-        let handles_for = match self.drag {
-            Some(Drag::Handle { index, .. } | Drag::Source { index, .. }) => Some(index),
-            _ => hovered_source,
+        let height_target = match self.drag {
+            Some(Drag::Height { target, .. }) => Some(target),
+            _ => None,
         };
-        self.paint(&painter, &tf, params, &shapes, handles_for, rect);
+        let hovered = hover.and_then(|(_, h)| h);
+        let live = match self.drag {
+            Some(
+                Drag::Handle { index, .. } | Drag::Source { index, .. } | Drag::SourceYaw { index },
+            ) => Some(Target::Source(index)),
+            Some(Drag::Listener { index, .. } | Drag::ListenerYaw { index }) => {
+                Some(Target::Me(index))
+            }
+            _ => hovered,
+        };
+        let ctx = PaintCtx {
+            tf: &tf,
+            params,
+            shapes: &shapes,
+            mes: &mes,
+            selected: self.selected,
+            live,
+            height_target,
+            hovered,
+            rect,
+        };
+        paint(&painter, &ctx);
+    }
+}
+
+struct PaintCtx<'a> {
+    tf: &'a Transform,
+    params: &'a StageParams,
+    shapes: &'a [Option<Shape>],
+    mes: &'a [Option<MeGeom>],
+    selected: Option<Target>,
+    /// Object whose handles are drawn besides the selected one.
+    live: Option<Target>,
+    height_target: Option<Target>,
+    hovered: Option<Target>,
+    rect: Rect,
+}
+
+impl PaintCtx<'_> {
+    fn shows_height(&self, target: Target, z: f32) -> bool {
+        self.height_target == Some(target) || (self.hovered == Some(target) && z != 0.0)
+    }
+}
+
+fn source_outline(tf: &Transform, shape: &Shape) -> Vec<Pos2> {
+    const SEGMENTS: usize = 48;
+    let c = tf.to_screen((shape.x, shape.y));
+    let (uw, ud) = geom::screen_axes(shape.yaw_deg);
+    let rx = tf.length(shape.w) * 0.5;
+    let ry = tf.length(shape.d) * 0.5;
+    (0..SEGMENTS)
+        .map(|i| {
+            let t = TAU * i as f32 / SEGMENTS as f32;
+            let (a, b) = (rx * t.cos(), ry * t.sin());
+            Pos2::new(c.0 + uw.0 * a + ud.0 * b, c.1 + uw.1 * a + ud.1 * b)
+        })
+        .collect()
+}
+
+fn translated(points: &[Pos2], by: Pt) -> Vec<Pos2> {
+    points.iter().map(|p| *p + Vec2::new(by.0, by.1)).collect()
+}
+
+fn paint_body(
+    painter: &egui::Painter,
+    points: Vec<Pos2>,
+    fill: Color32,
+    selected: bool,
+    dashed: bool,
+) {
+    let (width, color) = if selected {
+        (2.5, SELECTION)
+    } else {
+        (1.0, Color32::BLACK)
+    };
+    if dashed {
+        let mut closed = points.clone();
+        closed.push(points[0]);
+        painter.add(egui::Shape::convex_polygon(points, fill, PathStroke::NONE));
+        painter.extend(egui::Shape::dashed_line(
+            &closed,
+            Stroke::new(width, color),
+            5.0,
+            3.0,
+        ));
+    } else {
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            fill,
+            PathStroke::new(width, color),
+        ));
+    }
+}
+
+fn paint_handle_square(painter: &egui::Painter, c: Pos2) {
+    let r = HANDLE_SIZE;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            c + Vec2::new(-r, -r),
+            c + Vec2::new(r, -r),
+            c + Vec2::new(r, r),
+            c + Vec2::new(-r, r),
+        ],
+        Color32::WHITE,
+        PathStroke::new(1.0, Color32::BLACK),
+    ));
+}
+
+fn paint_rotate_circle(painter: &egui::Painter, c: Pos2) {
+    painter.circle(
+        c,
+        HANDLE_SIZE + 1.0,
+        Color32::WHITE,
+        Stroke::new(1.0, Color32::BLACK),
+    );
+}
+
+fn paint_height_label(painter: &egui::Painter, top: Pos2, z: f32) {
+    painter.text(
+        top,
+        Align2::CENTER_TOP,
+        format!("z {:+.2} m", z),
+        FontId::proportional(11.0),
+        Color32::from_gray(0xe0),
+    );
+}
+
+fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
+    let tf = ctx.tf;
+    let params = ctx.params;
+    paint_grid(painter, tf, ctx.rect, params);
+
+    let shadow_fill = Color32::from_black_alpha(70);
+    let shadow_line = Stroke::new(1.0, Color32::from_black_alpha(110));
+    let source_outlines: Vec<Option<Vec<Pos2>>> = ctx
+        .shapes
+        .iter()
+        .map(|s| s.as_ref().map(|s| source_outline(tf, s)))
+        .collect();
+
+    for (i, shape) in ctx.shapes.iter().enumerate() {
+        let (Some(shape), Some(points)) = (shape, &source_outlines[i]) else {
+            continue;
+        };
+        let z = params.sources[i].z.value();
+        if z != 0.0 {
+            let off = geom::shadow_offset(tf, z);
+            let c = pos(tf.to_screen((shape.x, shape.y)));
+            painter.add(egui::Shape::convex_polygon(
+                translated(points, off),
+                shadow_fill,
+                PathStroke::NONE,
+            ));
+            painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
+        }
+    }
+    for (k, m) in ctx.mes.iter().enumerate() {
+        let Some(m) = m else { continue };
+        let z = params.listeners[k].z.value();
+        if z != 0.0 {
+            let off = geom::shadow_offset(tf, z);
+            let c = pos(tf.to_screen((m.x, m.y)));
+            painter.add(egui::Shape::convex_polygon(
+                hexagon_points(c + Vec2::new(off.0, off.1)),
+                shadow_fill,
+                PathStroke::NONE,
+            ));
+            painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
+        }
     }
 
-    fn paint(
-        &self,
-        painter: &egui::Painter,
-        tf: &Transform,
-        params: &StageParams,
-        shapes: &[Option<Shape>],
-        hovered: Option<usize>,
-        rect: egui::Rect,
-    ) {
-        paint_grid(painter, tf, rect, params);
-
-        let outline = PathStroke::new(1.0, Color32::BLACK);
-        for (i, shape) in shapes.iter().enumerate() {
-            let Some(shape) = shape else { continue };
-            let center = pos(tf.to_screen((shape.x, shape.y)));
-            let radii = Vec2::new(tf.length(shape.w) * 0.5, tf.length(shape.d) * 0.5);
-            let stroke = if self.selected == Some(i) {
-                PathStroke::new(2.5, SELECTION)
-            } else {
-                outline.clone()
-            };
-            painter.add(egui::Shape::convex_polygon(
-                ellipse_points(center, radii),
-                SOURCE_FILL,
-                stroke,
-            ));
+    for (i, shape) in ctx.shapes.iter().enumerate() {
+        let (Some(shape), Some(points)) = (shape, &source_outlines[i]) else {
+            continue;
+        };
+        let z = params.sources[i].z.value();
+        let selected = ctx.selected == Some(Target::Source(i));
+        paint_body(painter, points.clone(), SOURCE_FILL, selected, z < 0.0);
+        let center = pos(tf.to_screen((shape.x, shape.y)));
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            format!("{}", i + 1),
+            FontId::proportional(14.0),
+            Color32::BLACK,
+        );
+        let (uw, _) = geom::screen_axes(shape.yaw_deg);
+        // A minimum distance keeps the labels off the number when the ellipse is small.
+        let along = (tf.length(shape.w) * 0.5 * 0.7).max(9.0);
+        for (label, sign) in [("L", -1.0), ("R", 1.0)] {
             painter.text(
-                center,
+                center + Vec2::new(uw.0, uw.1) * (sign * along),
                 Align2::CENTER_CENTER,
-                format!("{}", i + 1),
-                FontId::proportional(14.0),
-                Color32::BLACK,
+                label,
+                FontId::proportional(10.0),
+                LABEL_GREY,
             );
         }
-        // Handles go on top of every body so that they are never hidden by a neighbour.
-        for i in [self.selected, hovered].into_iter().flatten() {
-            let Some(shape) = shapes[i] else { continue };
-            for handle in Handle::ALL {
-                let c = pos(geom::handle_pos(tf, &shape, handle));
-                let r = Vec2::splat(HANDLE_SIZE);
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        c + Vec2::new(-r.x, -r.y),
-                        c + Vec2::new(r.x, -r.y),
-                        c + Vec2::new(r.x, r.y),
-                        c + Vec2::new(-r.x, r.y),
-                    ],
-                    Color32::WHITE,
-                    PathStroke::new(1.0, Color32::BLACK),
-                ));
+        if ctx.shows_height(Target::Source(i), z) {
+            let bottom = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            paint_height_label(painter, Pos2::new(center.x, bottom + 3.0), z);
+        }
+    }
+
+    // Handles go on top of every source body so that they are never hidden by a neighbour.
+    let mut live_sources: Vec<usize> = Vec::new();
+    for t in [ctx.selected, ctx.live].into_iter().flatten() {
+        if let Target::Source(i) = t {
+            if !live_sources.contains(&i) {
+                live_sources.push(i);
             }
         }
+    }
+    for i in live_sources {
+        let Some(shape) = ctx.shapes[i] else { continue };
+        for handle in Handle::ALL {
+            paint_handle_square(painter, pos(geom::handle_pos(tf, &shape, handle)));
+        }
+        let top = pos(geom::handle_pos(tf, &shape, Handle::Top));
+        let rotate = pos(geom::rotate_handle_pos(tf, &shape));
+        painter.line_segment([top, rotate], Stroke::new(1.0, Color32::BLACK));
+        paint_rotate_circle(painter, rotate);
+    }
 
-        for i in 0..params.listeners.len() {
-            let Some(c) = listener_center(params, i) else {
-                continue;
-            };
-            let center = pos(tf.to_screen(c));
-            painter.add(egui::Shape::convex_polygon(
-                hexagon_points(center),
-                LISTENER_FILL,
-                outline.clone(),
-            ));
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                format!("ME {}", i + 1),
-                FontId::proportional(14.0),
-                Color32::BLACK,
+    for (k, m) in ctx.mes.iter().enumerate() {
+        let Some(m) = m else { continue };
+        let target = Target::Me(k);
+        let z = params.listeners[k].z.value();
+        let centre_world = (m.x, m.y);
+        let center = pos(tf.to_screen(centre_world));
+        let selected = ctx.selected == Some(target);
+        paint_body(
+            painter,
+            hexagon_points(center),
+            LISTENER_FILL,
+            selected,
+            z < 0.0,
+        );
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            format!("ME {}", k + 1),
+            FontId::proportional(14.0),
+            Color32::BLACK,
+        );
+        let mark = geom::me_mark_points(tf, centre_world, m.yaw_deg).map(pos);
+        painter.add(egui::Shape::convex_polygon(
+            mark.to_vec(),
+            MARK_FILL,
+            PathStroke::new(1.0, Color32::BLACK),
+        ));
+        if selected || ctx.live == Some(target) {
+            paint_rotate_circle(
+                painter,
+                pos(geom::me_rotate_handle_pos(tf, centre_world, m.yaw_deg)),
+            );
+        }
+        let (min, max) = geom::me_badge_rect(tf, centre_world);
+        let badge = Rect::from_min_max(pos(min), pos(max));
+        let binaural = params.listeners[k].binaural.value();
+        painter.rect(
+            badge,
+            2.0,
+            if binaural {
+                BADGE_BINAURAL
+            } else {
+                BADGE_STEREO
+            },
+            Stroke::new(1.0, Color32::BLACK),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            if binaural { "BI" } else { "ST" },
+            FontId::proportional(11.0),
+            Color32::BLACK,
+        );
+        if ctx.shows_height(target, z) {
+            paint_height_label(
+                painter,
+                Pos2::new(badge.center().x, badge.bottom() + 3.0),
+                z,
             );
         }
     }
@@ -383,22 +745,16 @@ fn paint_grid(painter: &egui::Painter, tf: &Transform, rect: egui::Rect, params:
     }
 }
 
-fn resize_cursor(handle: Handle) -> CursorIcon {
-    if handle.is_horizontal() {
+/// The cursor follows the screen direction the handle moves along, which yaw can swap relative
+/// to the handle's own axis.
+fn resize_cursor(tf: &Transform, shape: &Shape, handle: Handle) -> CursorIcon {
+    let c = tf.to_screen((shape.x, shape.y));
+    let h = geom::handle_pos(tf, shape, handle);
+    if (h.0 - c.0).abs() >= (h.1 - c.1).abs() {
         CursorIcon::ResizeHorizontal
     } else {
         CursorIcon::ResizeVertical
     }
-}
-
-fn ellipse_points(center: Pos2, radii: Vec2) -> Vec<Pos2> {
-    const SEGMENTS: usize = 48;
-    (0..SEGMENTS)
-        .map(|i| {
-            let t = TAU * i as f32 / SEGMENTS as f32;
-            center + Vec2::new(radii.x * t.cos(), radii.y * t.sin())
-        })
-        .collect()
 }
 
 fn hexagon_points(center: Pos2) -> Vec<Pos2> {

@@ -13,6 +13,14 @@ pub const VIEW: Range = (-17.0, 17.0);
 pub const HANDLE_RADIUS: f32 = 6.0;
 /// Pixel radii of the ME hexagon (fixed size, not scaled with the view).
 pub const ME_RADII: (f32, f32) = (22.0, 17.6);
+/// Pixels between a source's Top handle (or an ME's outline) and its rotate handle.
+pub const ROTATE_HANDLE_GAP: f32 = 16.0;
+/// Shadow displacement in world metres per metre of height.
+pub const SHADOW_PER_METRE: f32 = 0.3;
+const ME_MARK_HALF_BASE: f32 = 6.0;
+const ME_MARK_LENGTH: f32 = 10.0;
+const ME_BADGE_SIZE: Pt = (28.0, 16.0);
+const ME_BADGE_GAP: f32 = 4.0;
 /// Minimum spacing (m) between a newly placed source and existing ones.
 const PLACE_SPACING: f32 = 1.5;
 
@@ -76,34 +84,136 @@ impl Handle {
     }
 }
 
-/// A source ellipse in world coordinates.
+/// A source ellipse in world coordinates. `yaw_deg` turns it clockwise as seen from above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub d: f32,
+    pub yaw_deg: f32,
+}
+
+/// An enabled ME in world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeGeom {
+    pub x: f32,
+    pub y: f32,
+    pub yaw_deg: f32,
+}
+
+/// A selectable object; also the selection type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Source(usize),
+    Me(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
-    Handle(usize, Handle),
-    Body(usize),
+    SourceHandle(usize, Handle),
+    SourceRotate(usize),
+    MeRotate(usize),
+    MeBadge(usize),
+    Source(usize),
+    Me(usize),
+}
+
+impl Hit {
+    pub fn target(self) -> Target {
+        match self {
+            Hit::SourceHandle(i, _) | Hit::SourceRotate(i) | Hit::Source(i) => Target::Source(i),
+            Hit::MeRotate(i) | Hit::MeBadge(i) | Hit::Me(i) => Target::Me(i),
+        }
+    }
+}
+
+/// Wraps an angle in degrees into (-180, 180].
+pub fn wrap_deg(deg: f32) -> f32 {
+    let mut a = deg % 360.0;
+    if a > 180.0 {
+        a -= 360.0;
+    } else if a <= -180.0 {
+        a += 360.0;
+    }
+    a
+}
+
+/// Screen-space unit vectors of the width axis and the depth axis (world y is flipped).
+pub fn screen_axes(yaw_deg: f32) -> (Pt, Pt) {
+    let (s, c) = yaw_deg.to_radians().sin_cos();
+    ((c, s), (s, -c))
+}
+
+/// Screen-space unit vector of an ME's forward direction.
+fn me_forward(yaw_deg: f32) -> Pt {
+    screen_axes(yaw_deg).1
+}
+
+fn offset(p: Pt, dir: Pt, dist: f32) -> Pt {
+    (p.0 + dir.0 * dist, p.1 + dir.1 * dist)
 }
 
 pub fn handle_pos(tf: &Transform, shape: &Shape, handle: Handle) -> Pt {
     let c = tf.to_screen((shape.x, shape.y));
+    let (uw, ud) = screen_axes(shape.yaw_deg);
     let rx = tf.length(shape.w) * 0.5;
     let ry = tf.length(shape.d) * 0.5;
     match handle {
-        Handle::Left => (c.0 - rx, c.1),
-        Handle::Right => (c.0 + rx, c.1),
-        Handle::Top => (c.0, c.1 - ry),
-        Handle::Bottom => (c.0, c.1 + ry),
+        Handle::Left => offset(c, uw, -rx),
+        Handle::Right => offset(c, uw, rx),
+        Handle::Top => offset(c, ud, ry),
+        Handle::Bottom => offset(c, ud, -ry),
     }
 }
 
-/// Whether the pixel point is inside the ellipse with the given pixel radii grown by `pad`.
+/// Screen position of a source's rotate handle, beyond the Top handle along the depth axis.
+pub fn rotate_handle_pos(tf: &Transform, shape: &Shape) -> Pt {
+    let top = handle_pos(tf, shape, Handle::Top);
+    offset(top, screen_axes(shape.yaw_deg).1, ROTATE_HANDLE_GAP)
+}
+
+/// Screen position of an ME's rotate handle, outside the hexagon along its forward direction.
+pub fn me_rotate_handle_pos(tf: &Transform, centre_world: Pt, yaw_deg: f32) -> Pt {
+    offset(
+        tf.to_screen(centre_world),
+        me_forward(yaw_deg),
+        ME_RADII.0 + ROTATE_HANDLE_GAP,
+    )
+}
+
+/// Screen triangle marking an ME's facing: base on the hexagon outline, tip pointing outwards.
+pub fn me_mark_points(tf: &Transform, centre_world: Pt, yaw_deg: f32) -> [Pt; 3] {
+    let f = me_forward(yaw_deg);
+    let side = (-f.1, f.0);
+    let base = offset(tf.to_screen(centre_world), f, ME_RADII.0);
+    [
+        offset(base, side, -ME_MARK_HALF_BASE),
+        offset(base, side, ME_MARK_HALF_BASE),
+        offset(base, f, ME_MARK_LENGTH),
+    ]
+}
+
+/// Screen rect `(min, max)` of an ME's mode badge, centred below the hexagon and never rotated.
+pub fn me_badge_rect(tf: &Transform, centre_world: Pt) -> (Pt, Pt) {
+    let c = tf.to_screen(centre_world);
+    let top = c.1 + ME_RADII.1 + ME_BADGE_GAP;
+    (
+        (c.0 - ME_BADGE_SIZE.0 * 0.5, top),
+        (c.0 + ME_BADGE_SIZE.0 * 0.5, top + ME_BADGE_SIZE.1),
+    )
+}
+
+fn in_rect(p: Pt, rect: (Pt, Pt)) -> bool {
+    p.0 >= rect.0 .0 && p.0 <= rect.1 .0 && p.1 >= rect.0 .1 && p.1 <= rect.1 .1
+}
+
+fn near(p: Pt, q: Pt) -> bool {
+    (p.0 - q.0).hypot(p.1 - q.1) <= HANDLE_RADIUS
+}
+
+/// Whether the pixel point is inside the axis-aligned ellipse with the given pixel radii grown
+/// by `pad`.
 fn in_ellipse(p: Pt, center: Pt, radii: Pt, pad: f32) -> bool {
     let rx = radii.0 + pad;
     let ry = radii.1 + pad;
@@ -112,65 +222,150 @@ fn in_ellipse(p: Pt, center: Pt, radii: Pt, pad: f32) -> bool {
     dx * dx + dy * dy <= 1.0
 }
 
+/// The point is rotated into the ellipse's own frame so the test stays an axis-aligned one.
 fn body_contains(tf: &Transform, shape: &Shape, p: Pt, pad: f32) -> bool {
+    let c = tf.to_screen((shape.x, shape.y));
+    let (uw, ud) = screen_axes(shape.yaw_deg);
+    let d = (p.0 - c.0, p.1 - c.1);
+    let local = (d.0 * uw.0 + d.1 * uw.1, d.0 * ud.0 + d.1 * ud.1);
     let radii = (tf.length(shape.w) * 0.5, tf.length(shape.d) * 0.5);
-    in_ellipse(p, tf.to_screen((shape.x, shape.y)), radii, pad)
+    in_ellipse(local, (0.0, 0.0), radii, pad)
 }
 
 fn handle_at(tf: &Transform, shape: &Shape, p: Pt) -> Option<Handle> {
-    Handle::ALL.into_iter().find(|&h| {
-        let hp = handle_pos(tf, shape, h);
-        (p.0 - hp.0).hypot(p.1 - hp.1) <= HANDLE_RADIUS
+    Handle::ALL
+        .into_iter()
+        .find(|&h| near(p, handle_pos(tf, shape, h)))
+}
+
+fn source_hovered(tf: &Transform, s: &Shape, p: Pt) -> bool {
+    body_contains(tf, s, p, HANDLE_RADIUS)
+        || handle_at(tf, s, p).is_some()
+        || near(p, rotate_handle_pos(tf, s))
+}
+
+fn me_body_contains(tf: &Transform, m: &MeGeom, p: Pt) -> bool {
+    in_ellipse(p, tf.to_screen((m.x, m.y)), ME_RADII, 0.0)
+}
+
+fn me_hovered(tf: &Transform, m: &MeGeom, p: Pt) -> bool {
+    me_body_contains(tf, m, p)
+        || near(p, me_rotate_handle_pos(tf, (m.x, m.y), m.yaw_deg))
+        || in_rect(p, me_badge_rect(tf, (m.x, m.y)))
+}
+
+/// Topmost object whose hover region contains the pixel point. Paint order is every source by
+/// index, then every ME by index, so MEs cover sources and higher indices cover lower ones.
+pub fn hovered(
+    tf: &Transform,
+    shapes: &[Option<Shape>],
+    mes: &[Option<MeGeom>],
+    p: Pt,
+) -> Option<Target> {
+    let me = mes
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, m)| m.is_some_and(|m| me_hovered(tf, &m, p)))
+        .map(|(i, _)| Target::Me(i));
+    me.or_else(|| {
+        shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, s)| s.is_some_and(|s| source_hovered(tf, &s, p)))
+            .map(|(i, _)| Target::Source(i))
     })
 }
 
-/// Topmost source whose body, grown by the handle radius, contains the pixel point. Slots are
-/// drawn in index order, so the highest index is on top.
-pub fn hovered_source(tf: &Transform, shapes: &[Option<Shape>], p: Pt) -> Option<usize> {
-    shapes
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, s)| s.is_some_and(|s| body_contains(tf, &s, p, HANDLE_RADIUS)))
-        .map(|(i, _)| i)
+fn live_handle_hit(
+    tf: &Transform,
+    shapes: &[Option<Shape>],
+    mes: &[Option<MeGeom>],
+    target: Target,
+    p: Pt,
+) -> Option<Hit> {
+    match target {
+        Target::Source(i) => {
+            let s = shapes.get(i).copied().flatten()?;
+            handle_at(tf, &s, p)
+                .map(|h| Hit::SourceHandle(i, h))
+                .or_else(|| near(p, rotate_handle_pos(tf, &s)).then_some(Hit::SourceRotate(i)))
+        }
+        Target::Me(i) => {
+            let m = mes.get(i).copied().flatten()?;
+            near(p, me_rotate_handle_pos(tf, (m.x, m.y), m.yaw_deg)).then_some(Hit::MeRotate(i))
+        }
+    }
 }
 
-/// Resolves a pixel point to a handle or a body. Handles are only live for the selected source
-/// and the hovered one (the ones that draw them), and win over every body.
+/// Resolves a pixel point to what a press there would grab. Handles are live only for the
+/// selected and the hovered object (the ones that draw them) and win over every body; badges
+/// are always live; bodies follow in reverse paint order.
 pub fn hit_test(
     tf: &Transform,
     shapes: &[Option<Shape>],
-    selected: Option<usize>,
+    mes: &[Option<MeGeom>],
+    selected: Option<Target>,
     p: Pt,
 ) -> Option<Hit> {
-    let hovered = hovered_source(tf, shapes, p);
-    for i in selected.into_iter().chain(hovered) {
-        if let Some(h) = shapes
-            .get(i)
-            .copied()
-            .flatten()
-            .and_then(|s| handle_at(tf, &s, p))
-        {
-            return Some(Hit::Handle(i, h));
+    let hover = hovered(tf, shapes, mes, p);
+    for t in selected.into_iter().chain(hover) {
+        if let Some(hit) = live_handle_hit(tf, shapes, mes, t, p) {
+            return Some(hit);
         }
     }
-    shapes
+    if let Some(i) = mes
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, s)| s.is_some_and(|s| body_contains(tf, &s, p, 0.0)))
-        .map(|(i, _)| Hit::Body(i))
+        .find(|(_, m)| m.is_some_and(|m| in_rect(p, me_badge_rect(tf, (m.x, m.y)))))
+        .map(|(i, _)| i)
+    {
+        return Some(Hit::MeBadge(i));
+    }
+    mes.iter()
+        .enumerate()
+        .rev()
+        .find(|(_, m)| m.is_some_and(|m| me_body_contains(tf, &m, p)))
+        .map(|(i, _)| Hit::Me(i))
+        .or_else(|| {
+            shapes
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, s)| s.is_some_and(|s| body_contains(tf, &s, p, 0.0)))
+                .map(|(i, _)| Hit::Source(i))
+        })
 }
 
-/// Topmost ME hexagon (approximated by an ellipse) under the pixel point. `centers` are world
-/// positions of the enabled listeners.
-pub fn hit_me(tf: &Transform, centers: &[Option<Pt>], p: Pt) -> Option<usize> {
-    centers
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, c)| c.is_some_and(|c| in_ellipse(p, tf.to_screen(c), ME_RADII, 0.0)))
-        .map(|(i, _)| i)
+/// Yaw (degrees, clockwise from +y) that makes the front axis at `centre` point at `pointer`
+/// (both world). Snapped to multiples of `step_deg` when given.
+pub fn yaw_from_pointer(centre: Pt, pointer: Pt, step_deg: Option<f32>) -> f32 {
+    let deg = (pointer.0 - centre.0)
+        .atan2(pointer.1 - centre.1)
+        .to_degrees();
+    let deg = step_deg.map_or(deg, |s| (deg / s).round() * s);
+    wrap_deg(deg)
+}
+
+/// New height (m) for a vertical drag: moving up raises. The snap applies to the resulting
+/// absolute height, like positions, not to the drag distance.
+pub fn height_drag(
+    z0: f32,
+    press_screen_y: f32,
+    pointer_screen_y: f32,
+    tf: &Transform,
+    range: Range,
+    grid: Option<f32>,
+) -> f32 {
+    let z = z0 + (press_screen_y - pointer_screen_y) / tf.length(1.0);
+    clamp(snap_opt(z, grid), range)
+}
+
+/// Screen offset of an object's ground shadow: positive heights push it down the screen.
+pub fn shadow_offset(tf: &Transform, z: f32) -> Pt {
+    (0.0, tf.length(z * SHADOW_PER_METRE))
 }
 
 /// Selectable grid spacings (m). The persisted setting is an index into this table.
@@ -218,13 +413,23 @@ pub fn grid_lines(min: f32, max: f32, spacing: f32) -> Vec<f32> {
 }
 
 /// New size (m) for a handle drag: symmetric about the centre, so twice the pointer's distance
-/// from it along the handle's axis. With a grid the half-extent is a non-zero multiple of it.
-pub fn resize(handle: Handle, center: Pt, pointer: Pt, range: Range, grid: Option<f32>) -> f32 {
-    let half = if handle.is_horizontal() {
-        (pointer.0 - center.0).abs()
+/// from it along the handle's (rotated) axis. With a grid the half-extent is a non-zero
+/// multiple of it.
+pub fn resize(
+    handle: Handle,
+    center: Pt,
+    pointer: Pt,
+    yaw_deg: f32,
+    range: Range,
+    grid: Option<f32>,
+) -> f32 {
+    let (s, c) = yaw_deg.to_radians().sin_cos();
+    let axis = if handle.is_horizontal() {
+        (c, -s)
     } else {
-        (pointer.1 - center.1).abs()
+        (s, c)
     };
+    let half = ((pointer.0 - center.0) * axis.0 + (pointer.1 - center.1) * axis.1).abs();
     let half = grid.map_or(half, |g| snap(half, g).max(g));
     clamp(2.0 * half, range)
 }
@@ -290,7 +495,7 @@ mod tests {
     }
 
     fn shape(x: f32, y: f32, w: f32, d: f32) -> Shape {
-        Shape { x, y, w, d }
+        rotated(x, y, w, d, 0.0)
     }
 
     #[test]
@@ -331,6 +536,24 @@ mod tests {
         assert!((t.length(1.0) - expected).abs() < 1e-4);
     }
 
+    fn rotated(x: f32, y: f32, w: f32, d: f32, yaw_deg: f32) -> Shape {
+        Shape {
+            x,
+            y,
+            w,
+            d,
+            yaw_deg,
+        }
+    }
+
+    fn me(x: f32, y: f32, yaw_deg: f32) -> Option<MeGeom> {
+        Some(MeGeom { x, y, yaw_deg })
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
     #[test]
     fn handle_wins_over_body_of_a_higher_source() {
         let t = tf();
@@ -339,8 +562,8 @@ mod tests {
         let shapes = [Some(low), Some(high)];
         let p = handle_pos(&t, &low, Handle::Right);
         assert_eq!(
-            hit_test(&t, &shapes, Some(0), p),
-            Some(Hit::Handle(0, Handle::Right))
+            hit_test(&t, &shapes, &[], Some(Target::Source(0)), p),
+            Some(Hit::SourceHandle(0, Handle::Right))
         );
     }
 
@@ -349,7 +572,10 @@ mod tests {
         let t = tf();
         let a = shape(0.0, 8.0, 4.0, 4.0);
         let far = t.to_screen((9.0, 2.0));
-        assert_eq!(hit_test(&t, &[Some(a)], Some(0), far), None);
+        assert_eq!(
+            hit_test(&t, &[Some(a)], &[], Some(Target::Source(0)), far),
+            None
+        );
     }
 
     #[test]
@@ -361,25 +587,357 @@ mod tests {
             Some(shape(0.5, 8.0, 4.0, 4.0)),
         ];
         let p = t.to_screen((0.0, 8.0));
-        assert_eq!(hit_test(&t, &shapes, None, p), Some(Hit::Body(2)));
+        assert_eq!(hit_test(&t, &shapes, &[], None, p), Some(Hit::Source(2)));
     }
 
     #[test]
     fn empty_space_hits_nothing() {
         let t = tf();
         let shapes = [Some(shape(0.0, 8.0, 2.0, 2.0))];
-        assert_eq!(hit_test(&t, &shapes, None, t.to_screen((8.0, 2.0))), None);
+        let mes = [me(0.0, -4.0, 0.0)];
+        assert_eq!(
+            hit_test(&t, &shapes, &mes, None, t.to_screen((8.0, 2.0))),
+            None
+        );
+    }
+
+    #[test]
+    fn me_body_wins_over_an_overlapping_source_body() {
+        let t = tf();
+        let shapes = [Some(shape(0.0, 0.0, 8.0, 8.0))];
+        let mes = [me(0.0, 0.0, 0.0)];
+        let p = t.to_screen((0.0, 0.0));
+        assert_eq!(hit_test(&t, &shapes, &mes, None, p), Some(Hit::Me(0)));
+    }
+
+    #[test]
+    fn me_hit_prefers_the_highest_slot() {
+        let t = tf();
+        let c = me(0.0, -4.0, 0.0);
+        let p = t.to_screen((0.0, -4.0));
+        assert_eq!(hit_test(&t, &[], &[c, c, None], None, p), Some(Hit::Me(1)));
+        assert_eq!(hit_test(&t, &[], &[None, None, None], None, p), None);
+    }
+
+    #[test]
+    fn badge_is_hit_even_when_nothing_is_selected_or_hovered_elsewhere() {
+        let t = tf();
+        let mes = [me(0.0, -4.0, 0.0)];
+        let (min, max) = me_badge_rect(&t, (0.0, -4.0));
+        let p = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        assert_eq!(hit_test(&t, &[], &mes, None, p), Some(Hit::MeBadge(0)));
+    }
+
+    #[test]
+    fn badge_wins_over_a_source_body_beneath_it() {
+        let t = tf();
+        let shapes = [Some(shape(0.0, -4.0, 12.0, 12.0))];
+        let mes = [me(0.0, -4.0, 0.0)];
+        let (min, max) = me_badge_rect(&t, (0.0, -4.0));
+        let p = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        assert_eq!(hit_test(&t, &shapes, &mes, None, p), Some(Hit::MeBadge(0)));
+    }
+
+    #[test]
+    fn source_rotate_handle_is_live_only_when_selected_or_hovered() {
+        let t = tf();
+        let s = shape(0.0, 8.0, 4.0, 4.0);
+        let shapes = [Some(s), Some(shape(8.0, 0.0, 2.0, 2.0))];
+        let p = rotate_handle_pos(&t, &s);
+        assert_eq!(
+            hit_test(&t, &shapes, &[], Some(Target::Source(0)), p),
+            Some(Hit::SourceRotate(0))
+        );
+        assert_eq!(
+            hit_test(&t, &shapes, &[], Some(Target::Source(1)), p),
+            Some(Hit::SourceRotate(0)),
+            "hovering the handle region makes it live"
+        );
+        let beyond = (p.0, p.1 - 3.0 * HANDLE_RADIUS);
+        assert_eq!(hit_test(&t, &shapes, &[], None, beyond), None);
+    }
+
+    #[test]
+    fn pointer_on_an_unselected_rotate_handle_hovers_that_source() {
+        let t = tf();
+        let s = shape(0.0, 8.0, 4.0, 4.0);
+        let p = rotate_handle_pos(&t, &s);
+        assert!(!body_contains(&t, &s, p, HANDLE_RADIUS));
+        assert_eq!(hovered(&t, &[Some(s)], &[], p), Some(Target::Source(0)));
+        assert_eq!(
+            hit_test(&t, &[Some(s)], &[], None, p),
+            Some(Hit::SourceRotate(0))
+        );
+    }
+
+    #[test]
+    fn me_rotate_handle_is_live_only_when_selected_or_hovered() {
+        let t = tf();
+        let mes = [me(0.0, -4.0, 0.0), me(8.0, 0.0, 0.0)];
+        let p = me_rotate_handle_pos(&t, (0.0, -4.0), 0.0);
+        assert_eq!(
+            hit_test(&t, &[], &mes, Some(Target::Me(1)), p),
+            Some(Hit::MeRotate(0)),
+            "hovering the handle region makes it live"
+        );
+        assert_eq!(hovered(&t, &[], &mes, p), Some(Target::Me(0)));
+        let far = (p.0, p.1 - 3.0 * HANDLE_RADIUS);
+        assert_eq!(hit_test(&t, &[], &mes, Some(Target::Me(0)), far), None);
+    }
+
+    #[test]
+    fn hovered_prefers_mes_over_sources_and_higher_indices() {
+        let t = tf();
+        let shapes = [
+            Some(shape(0.0, 0.0, 8.0, 8.0)),
+            Some(shape(0.0, 0.0, 8.0, 8.0)),
+        ];
+        let p = t.to_screen((0.0, 0.0));
+        assert_eq!(hovered(&t, &shapes, &[], p), Some(Target::Source(1)));
+        assert_eq!(
+            hovered(&t, &shapes, &[me(0.0, 0.0, 0.0)], p),
+            Some(Target::Me(0))
+        );
+    }
+
+    #[test]
+    fn hit_target_maps_to_the_owning_object() {
+        assert_eq!(
+            Hit::SourceHandle(2, Handle::Top).target(),
+            Target::Source(2)
+        );
+        assert_eq!(Hit::SourceRotate(1).target(), Target::Source(1));
+        assert_eq!(Hit::Source(0).target(), Target::Source(0));
+        assert_eq!(Hit::MeRotate(1).target(), Target::Me(1));
+        assert_eq!(Hit::MeBadge(0).target(), Target::Me(0));
+        assert_eq!(Hit::Me(2).target(), Target::Me(2));
+    }
+
+    #[test]
+    fn rotated_body_contains_points_along_the_rotated_width_axis() {
+        let t = tf();
+        let upright = shape(0.0, 8.0, 6.0, 2.0);
+        let turned = rotated(0.0, 8.0, 6.0, 2.0, 90.0);
+        let p = t.to_screen((0.0, 8.0 - 2.5));
+        assert!(!body_contains(&t, &upright, p, 0.0));
+        assert!(body_contains(&t, &turned, p, 0.0));
+        let q = t.to_screen((2.5, 8.0));
+        assert!(body_contains(&t, &upright, q, 0.0));
+        assert!(!body_contains(&t, &turned, q, 0.0));
+    }
+
+    #[test]
+    fn source_handles_follow_the_yaw() {
+        let t = tf();
+        let s = rotated(0.0, 8.0, 6.0, 4.0, 90.0);
+        let c = t.to_screen((0.0, 8.0));
+        let left = handle_pos(&t, &s, Handle::Left);
+        let right = handle_pos(&t, &s, Handle::Right);
+        assert!(left.1 < c.1 && approx(left.0, c.0));
+        assert!(right.1 > c.1 && approx(right.0, c.0));
+        let top = handle_pos(&t, &s, Handle::Top);
+        assert!(top.0 > c.0 && approx(top.1, c.1));
+        assert!(approx(c.1 - left.1, t.length(3.0)));
+    }
+
+    #[test]
+    fn unrotated_source_handles_sit_on_the_screen_axes() {
+        let t = tf();
+        let s = shape(0.0, 8.0, 6.0, 4.0);
+        let c = t.to_screen((0.0, 8.0));
+        let top = handle_pos(&t, &s, Handle::Top);
+        assert!(approx(top.0, c.0) && approx(c.1 - top.1, t.length(2.0)));
+        let left = handle_pos(&t, &s, Handle::Left);
+        assert!(approx(left.1, c.1) && approx(c.0 - left.0, t.length(3.0)));
+    }
+
+    #[test]
+    fn source_rotate_handle_sits_gap_pixels_beyond_the_top_handle() {
+        let t = tf();
+        for yaw in [0.0, 30.0, 135.0, -90.0] {
+            let s = rotated(1.0, 6.0, 4.0, 3.0, yaw);
+            let top = handle_pos(&t, &s, Handle::Top);
+            let r = rotate_handle_pos(&t, &s);
+            assert!(approx((r.0 - top.0).hypot(r.1 - top.1), ROTATE_HANDLE_GAP));
+            let c = t.to_screen((1.0, 6.0));
+            let to_top = (c.0 - top.0).hypot(c.1 - top.1);
+            let to_r = (c.0 - r.0).hypot(c.1 - r.1);
+            assert!(approx(to_r, to_top + ROTATE_HANDLE_GAP));
+        }
+    }
+
+    #[test]
+    fn me_direction_follows_yaw_on_screen() {
+        let t = tf();
+        let c = t.to_screen((0.0, -4.0));
+        let east = me_rotate_handle_pos(&t, (0.0, -4.0), 90.0);
+        assert!(east.0 > c.0 && approx(east.1, c.1));
+        let north = me_rotate_handle_pos(&t, (0.0, -4.0), 0.0);
+        assert!(north.1 < c.1 && approx(north.0, c.0));
+        assert!(approx(c.1 - north.1, ME_RADII.0 + ROTATE_HANDLE_GAP));
+        let mark = me_mark_points(&t, (0.0, -4.0), 90.0);
+        assert!(mark.iter().all(|p| p.0 >= c.0));
+        assert!(approx(mark[2].0, c.0 + ME_RADII.0 + ME_MARK_LENGTH));
+        let mark = me_mark_points(&t, (0.0, -4.0), 0.0);
+        assert!(approx(mark[2].1, c.1 - ME_RADII.0 - ME_MARK_LENGTH));
+        assert!(approx(mark[1].0 - mark[0].0, 2.0 * ME_MARK_HALF_BASE));
+    }
+
+    #[test]
+    fn me_badge_is_centred_below_the_hexagon_and_ignores_yaw() {
+        let t = tf();
+        let c = t.to_screen((2.0, -4.0));
+        let (min, max) = me_badge_rect(&t, (2.0, -4.0));
+        assert!(approx(max.0 - min.0, 28.0) && approx(max.1 - min.1, 16.0));
+        assert!(approx((min.0 + max.0) * 0.5, c.0));
+        assert!(approx(min.1, c.1 + ME_RADII.1 + 4.0));
+    }
+
+    #[test]
+    fn yaw_from_pointer_points_the_front_axis_at_the_pointer() {
+        let c = (1.0, 2.0);
+        assert!(approx(yaw_from_pointer(c, (1.0, 5.0), None), 0.0));
+        assert!(approx(yaw_from_pointer(c, (4.0, 2.0), None), 90.0));
+        assert!(approx(yaw_from_pointer(c, (1.0, -1.0), None), 180.0));
+        assert!(approx(yaw_from_pointer(c, (-2.0, 2.0), None), -90.0));
+    }
+
+    #[test]
+    fn yaw_from_pointer_snaps_to_the_step_and_stays_wrapped() {
+        let c = (0.0, 0.0);
+        let at = |deg: f32| {
+            let r = deg.to_radians();
+            (r.sin(), r.cos())
+        };
+        assert!(approx(yaw_from_pointer(c, at(20.0), Some(15.0)), 15.0));
+        assert!(approx(yaw_from_pointer(c, at(24.0), Some(15.0)), 30.0));
+        assert!(approx(yaw_from_pointer(c, at(-170.0), Some(15.0)), -165.0));
+        assert!(approx(yaw_from_pointer(c, at(178.0), Some(15.0)), 180.0));
+        assert!(approx(
+            yaw_from_pointer(c, (-1e-9, -1.0), Some(15.0)),
+            180.0
+        ));
+    }
+
+    #[test]
+    fn wrap_deg_maps_into_minus_180_exclusive_to_180_inclusive() {
+        assert_eq!(wrap_deg(180.0), 180.0);
+        assert_eq!(wrap_deg(-180.0), 180.0);
+        assert_eq!(wrap_deg(190.0), -170.0);
+        assert_eq!(wrap_deg(-190.0), 170.0);
+        assert_eq!(wrap_deg(720.0), 0.0);
+        assert_eq!(wrap_deg(0.0), 0.0);
+    }
+
+    #[test]
+    fn rotated_resize_projects_the_pointer_onto_the_handle_axis() {
+        let c = (0.0, 5.0);
+        let r = (0.5, 12.0);
+        // At 90 degrees the width axis points down in the world.
+        assert!(approx(
+            resize(Handle::Right, c, (0.0, 2.0), 90.0, r, None),
+            6.0
+        ));
+        assert!(approx(
+            resize(Handle::Left, c, (0.0, 8.0), 90.0, r, None),
+            6.0
+        ));
+        // The component across the axis is ignored.
+        assert!(approx(
+            resize(Handle::Right, c, (4.0, 2.0), 90.0, r, None),
+            6.0
+        ));
+        // The depth axis at 90 degrees points along +x.
+        assert!(approx(
+            resize(Handle::Top, c, (2.0, 5.0), 90.0, r, None),
+            4.0
+        ));
+        let a = 45f32.to_radians();
+        let p = (2.0 * a.cos(), 5.0 - 2.0 * a.sin());
+        assert!(approx(resize(Handle::Right, c, p, 45.0, r, None), 4.0));
+    }
+
+    #[test]
+    fn rotated_resize_snaps_the_projected_half_extent() {
+        let c = (0.0, 5.0);
+        let r = (0.5, 12.0);
+        let g = Some(1.0);
+        assert!(approx(
+            resize(Handle::Right, c, (0.0, 3.6), 90.0, r, g),
+            2.0
+        ));
+        assert!(approx(
+            resize(Handle::Right, c, (0.0, 3.4), 90.0, r, g),
+            4.0
+        ));
+        assert!(approx(
+            resize(Handle::Right, c, (7.0, 5.0), 90.0, r, g),
+            2.0
+        ));
+        assert!(approx(
+            resize(Handle::Right, c, (0.0, -30.0), 90.0, r, g),
+            12.0
+        ));
+    }
+
+    #[test]
+    fn height_drag_rises_when_the_pointer_moves_up() {
+        let t = tf();
+        let px = t.length(1.0);
+        let range = (-5.0, 5.0);
+        assert!(approx(height_drag(1.0, 100.0, 100.0, &t, range, None), 1.0));
+        assert!(approx(
+            height_drag(1.0, 100.0, 100.0 - 2.0 * px, &t, range, None),
+            3.0
+        ));
+        assert!(approx(
+            height_drag(1.0, 100.0, 100.0 + px, &t, range, None),
+            0.0
+        ));
+    }
+
+    #[test]
+    fn height_drag_snaps_the_absolute_height_and_clamps() {
+        let t = tf();
+        let px = t.length(1.0);
+        let range = (-5.0, 5.0);
+        let g = Some(0.5);
+        assert!(approx(
+            height_drag(0.3, 100.0, 100.0 - 0.1 * px, &t, range, g),
+            0.5
+        ));
+        assert!(approx(
+            height_drag(0.0, 100.0, 100.0 - 50.0 * px, &t, range, g),
+            5.0
+        ));
+        assert!(approx(
+            height_drag(0.0, 100.0, 100.0 + 50.0 * px, &t, range, g),
+            -5.0
+        ));
+    }
+
+    #[test]
+    fn shadow_falls_below_for_positive_heights_and_above_for_negative() {
+        let t = tf();
+        assert!(shadow_offset(&t, 2.0).1 > 0.0);
+        assert!(shadow_offset(&t, -2.0).1 < 0.0);
+        assert_eq!(shadow_offset(&t, 0.0), (0.0, 0.0));
+        assert!(approx(
+            shadow_offset(&t, 2.0).1,
+            t.length(2.0 * SHADOW_PER_METRE)
+        ));
+        assert_eq!(shadow_offset(&t, 1.0).0, 0.0);
     }
 
     #[test]
     fn resize_is_symmetric_about_the_centre_and_clamped() {
         let c = (1.0, 5.0);
         let r = (0.5, 12.0);
-        assert_eq!(resize(Handle::Right, c, (3.0, 5.0), r, None), 4.0);
-        assert_eq!(resize(Handle::Left, c, (-1.0, 5.0), r, None), 4.0);
-        assert_eq!(resize(Handle::Top, c, (1.0, 6.5), r, None), 3.0);
-        assert_eq!(resize(Handle::Bottom, c, (1.0, 5.0), r, None), 0.5);
-        assert_eq!(resize(Handle::Right, c, (30.0, 5.0), r, None), 12.0);
+        assert_eq!(resize(Handle::Right, c, (3.0, 5.0), 0.0, r, None), 4.0);
+        assert_eq!(resize(Handle::Left, c, (-1.0, 5.0), 0.0, r, None), 4.0);
+        assert_eq!(resize(Handle::Top, c, (1.0, 6.5), 0.0, r, None), 3.0);
+        assert_eq!(resize(Handle::Bottom, c, (1.0, 5.0), 0.0, r, None), 0.5);
+        assert_eq!(resize(Handle::Right, c, (30.0, 5.0), 0.0, r, None), 12.0);
     }
 
     #[test]
@@ -388,17 +946,6 @@ mod tests {
         assert_eq!(
             drag_to((50.0, -99.0), (0.0, 0.0), X, Y, None),
             (16.0, -16.0)
-        );
-    }
-
-    #[test]
-    fn me_hit_prefers_the_highest_slot() {
-        let t = tf();
-        let c = Some((0.0, -4.0));
-        assert_eq!(hit_me(&t, &[c, c, None], t.to_screen((0.0, -4.0))), Some(1));
-        assert_eq!(
-            hit_me(&t, &[None, None, None], t.to_screen((0.0, -4.0))),
-            None
         );
     }
 
@@ -444,7 +991,7 @@ mod tests {
         // 16.5 is the nearest 0.5 multiple of 16.4 yet outside the range.
         assert_eq!(drag_to((16.4, 0.0), (0.0, 0.0), X, Y, Some(0.5)).0, 16.0);
         assert_eq!(
-            resize(Handle::Right, (0.0, 0.0), (30.0, 0.0), (0.5, 12.0), g),
+            resize(Handle::Right, (0.0, 0.0), (30.0, 0.0), 0.0, (0.5, 12.0), g),
             12.0
         );
     }
@@ -468,11 +1015,14 @@ mod tests {
         let c = (0.0, 5.0);
         let r = (0.5, 12.0);
         let g = Some(1.0);
-        assert_eq!(resize(Handle::Right, c, (1.4, 5.0), r, g), 2.0);
-        assert_eq!(resize(Handle::Right, c, (1.6, 5.0), r, g), 4.0);
-        assert_eq!(resize(Handle::Left, c, (0.0, 5.0), r, g), 2.0);
-        assert_eq!(resize(Handle::Top, c, (0.0, 5.1), r, g), 2.0);
-        assert_eq!(resize(Handle::Bottom, c, (0.0, 2.4), r, Some(0.25)), 5.0);
+        assert_eq!(resize(Handle::Right, c, (1.4, 5.0), 0.0, r, g), 2.0);
+        assert_eq!(resize(Handle::Right, c, (1.6, 5.0), 0.0, r, g), 4.0);
+        assert_eq!(resize(Handle::Left, c, (0.0, 5.0), 0.0, r, g), 2.0);
+        assert_eq!(resize(Handle::Top, c, (0.0, 5.1), 0.0, r, g), 2.0);
+        assert_eq!(
+            resize(Handle::Bottom, c, (0.0, 2.4), 0.0, r, Some(0.25)),
+            5.0
+        );
     }
 
     #[test]
