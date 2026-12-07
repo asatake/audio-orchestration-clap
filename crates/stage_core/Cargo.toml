@@ -8,3 +8,7 @@ publish = false
 default = ["embedded"]
 # xtask builds with this off so it can generate the file that `embedded` includes.
 embedded = []
+
+[dependencies]
+realfft = "3.5.1"
+rustfft = "6.4"

@@ -1829,6 +1829,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2118,6 +2127,10 @@ dependencies = [
 [[package]]
 name = "stage_core"
 version = "0.1.0"
+dependencies = [
+ "realfft",
+ "rustfft",
+]
 
 [[package]]
 name = "strength_reduce"
@@ -2896,7 +2909,6 @@ dependencies = [
  "anyhow",
  "hdf5-pure",
  "nice-plug-xtask",
- "rustfft",
  "stage_core",
 ]
 

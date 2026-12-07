@@ -46,7 +46,8 @@ pub struct Listener {
     pub y: f32,
     pub z: f32,
     pub yaw_deg: f32,
-    /// Selects the binaural renderer; `compute_gains` ignores it and always produces stereo gains.
+    /// Selects the binaural renderer. `compute_gains` yields silence for such a listener and
+    /// `compute_binaural` describes it instead.
     pub binaural: bool,
 }
 
@@ -92,6 +93,37 @@ fn fold(angle: f32) -> f32 {
     angle.sin().asin()
 }
 
+/// Source geometry as one listener sees it.
+struct Geometry {
+    /// Vectors from the listener to input L's and input R's endpoints, as (right, forward, up)
+    /// in the listener's frame.
+    endpoints: [[f32; 3]; 2],
+    /// Distance gain including source and master gain.
+    gain: f32,
+}
+
+fn geometry(src: &Source, lis: &Listener, master: f32) -> Geometry {
+    let dx = src.x - lis.x;
+    let dy = src.y - lis.y;
+    let dz = src.z - lis.z;
+    let r = (dx * dx + dy * dy + dz * dz).sqrt();
+    let gain = db_to_gain(src.gain_db) * master * R_REF / r.max(R_REF);
+    // Input L sits on the ellipse's own left edge and input R on its right edge, defined by the
+    // source's orientation rather than the listener's, so every listener agrees which side of
+    // the drawn ellipse carries which channel. The image width follows from the angle between
+    // the two edges.
+    let (sin_a, cos_a) = src.yaw_deg.to_radians().sin_cos();
+    let half = src.w * 0.5;
+    let (ux, uy) = (half * cos_a, -half * sin_a);
+    let (sin_p, cos_p) = lis.yaw_deg.to_radians().sin_cos();
+    let frame = |vx: f32, vy: f32| [vx * cos_p - vy * sin_p, vx * sin_p + vy * cos_p, dz];
+    Geometry {
+        endpoints: [frame(dx - ux, dy - uy), frame(dx + ux, dy + uy)],
+        gain,
+    }
+}
+
+/// Stereo gains. Listeners in binaural mode get zeros here; `compute_binaural` covers them.
 pub fn compute_gains(scene: &Scene) -> GainMatrix {
     let mut m = ZERO_MATRIX;
     let master = db_to_gain(scene.master_gain_db);
@@ -99,36 +131,59 @@ pub fn compute_gains(scene: &Scene) -> GainMatrix {
         if !src.on {
             continue;
         }
-        let src_gain = db_to_gain(src.gain_db) * master;
         for (lis, cell) in scene.listeners.iter().zip(row.iter_mut()) {
-            if !lis.on {
+            if !lis.on || lis.binaural {
                 continue;
             }
-            let dx = src.x - lis.x;
-            let dy = src.y - lis.y;
-            let dz = src.z - lis.z;
-            let r = (dx * dx + dy * dy + dz * dz).sqrt();
-            let g = src_gain * R_REF / r.max(R_REF);
-            // Input L sits on the ellipse's own left edge and input R on its right edge, defined
-            // by the source's orientation rather than the listener's, so every listener agrees
-            // which side of the drawn ellipse carries which channel. The image width follows from
-            // the angle between the two edges.
-            let (sin_a, cos_a) = src.yaw_deg.to_radians().sin_cos();
-            let half = src.w * 0.5;
-            let (ux, uy) = (half * cos_a, -half * sin_a);
-            let (sin_p, cos_p) = lis.yaw_deg.to_radians().sin_cos();
-            let azimuth = |vx: f32, vy: f32| {
-                let right = vx * cos_p - vy * sin_p;
-                let forward = vx * sin_p + vy * cos_p;
-                fold(right.atan2(forward))
-            };
-            let (ll, lr) = pan(azimuth(dx - ux, dy - uy));
-            let (rl, rr) = pan(azimuth(dx + ux, dy + uy));
-            cell[0] = [g * ll, g * lr];
-            cell[1] = [g * rl, g * rr];
+            let geo = geometry(src, lis, master);
+            let azimuth = |[right, forward, _]: [f32; 3]| fold(right.atan2(forward));
+            let (ll, lr) = pan(azimuth(geo.endpoints[0]));
+            let (rl, rr) = pan(azimuth(geo.endpoints[1]));
+            cell[0] = [geo.gain * ll, geo.gain * lr];
+            cell[1] = [geo.gain * rl, geo.gain * rr];
         }
     }
     m
+}
+
+/// One active (source, binaural listener) pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BinauralCell {
+    pub gain: f32,
+    /// `(azimuth, elevation)` in degrees of input L's and input R's endpoints, in the
+    /// convention of `HrtfSet` (azimuth clockwise, 90 = right).
+    pub dirs: [(f32, f32); 2],
+}
+
+/// `[source][listener]`; `None` unless the source and listener are on and the listener is
+/// binaural.
+pub type BinauralTargets = [[Option<BinauralCell>; NUM_LISTENERS]; NUM_SOURCES];
+
+pub fn compute_binaural(scene: &Scene) -> BinauralTargets {
+    let mut t = [[None; NUM_LISTENERS]; NUM_SOURCES];
+    let master = db_to_gain(scene.master_gain_db);
+    for (src, row) in scene.sources.iter().zip(t.iter_mut()) {
+        if !src.on {
+            continue;
+        }
+        for (lis, cell) in scene.listeners.iter().zip(row.iter_mut()) {
+            if !lis.on || !lis.binaural {
+                continue;
+            }
+            let geo = geometry(src, lis, master);
+            let dir = |[right, forward, up]: [f32; 3]| {
+                (
+                    right.atan2(forward).to_degrees(),
+                    up.atan2(right.hypot(forward)).to_degrees(),
+                )
+            };
+            *cell = Some(BinauralCell {
+                gain: geo.gain,
+                dirs: [dir(geo.endpoints[0]), dir(geo.endpoints[1])],
+            });
+        }
+    }
+    t
 }
 
 #[cfg(test)]
@@ -360,6 +415,93 @@ mod tests {
             let p = ch[0] * ch[0] + ch[1] * ch[1];
             assert!((p - 1.0).abs() < 1e-4, "{p}");
         }
+    }
+
+    #[test]
+    fn binaural_listener_has_no_stereo_gains_and_a_binaural_cell() {
+        let mut scene = scene_with(Source {
+            y: 6.0,
+            ..Source::default()
+        });
+        scene.listeners[0].binaural = true;
+        assert_eq!(compute_gains(&scene)[0][0], [[0.0; 2]; 2]);
+        let targets = compute_binaural(&scene);
+        assert!(targets[0][0].is_some());
+        assert!(targets[0][1].is_none());
+        assert!(targets[1][0].is_none());
+
+        scene.listeners[0].binaural = false;
+        assert!(compute_binaural(&scene)[0][0].is_none());
+        assert_ne!(compute_gains(&scene)[0][0], [[0.0; 2]; 2]);
+    }
+
+    #[test]
+    fn binaural_cell_has_unfolded_directions_and_stereo_distance_gain() {
+        let mut scene = Scene::default();
+        scene.listeners[0] = Listener {
+            on: true,
+            binaural: true,
+            ..Listener::default()
+        };
+        // Centre 5 m behind and 5 m above the listener, edges 1 m either side.
+        scene.sources[0] = Source {
+            on: true,
+            x: 0.0,
+            y: -5.0,
+            z: 5.0,
+            w: 2.0,
+            ..Source::default()
+        };
+        let cell = compute_binaural(&scene)[0][0].unwrap();
+        let (az_l, el_l) = cell.dirs[0];
+        let (az_r, el_r) = cell.dirs[1];
+        assert!(az_l.abs() > 90.0 && az_r.abs() > 90.0, "{az_l} {az_r}");
+        assert!(az_l < 0.0 && az_r > 0.0, "{az_l} {az_r}");
+        assert!((el_l - el_r).abs() < 1e-4);
+        assert!(el_l > 30.0 && el_l < 45.0, "{el_l}");
+        assert!((cell.gain - 1.0).abs() < 1e-6);
+
+        scene.sources[0].y = -20.0;
+        let far = compute_binaural(&scene)[0][0].unwrap();
+        let r = (20.0f32 * 20.0 + 25.0).sqrt();
+        assert!((far.gain - R_REF / r).abs() < 1e-5);
+    }
+
+    #[test]
+    fn binaural_azimuth_follows_listener_yaw_clockwise() {
+        let mut scene = Scene::default();
+        scene.sources[0] = Source {
+            on: true,
+            x: 6.0,
+            w: 0.0,
+            ..Source::default()
+        };
+        scene.listeners[0] = Listener {
+            on: true,
+            binaural: true,
+            ..Listener::default()
+        };
+        let az = |scene: &Scene| compute_binaural(scene)[0][0].unwrap().dirs[0].0;
+        assert!((az(&scene) - 90.0).abs() < 1e-4);
+        scene.listeners[0].yaw_deg = 90.0;
+        assert!(az(&scene).abs() < 1e-4);
+    }
+
+    #[test]
+    fn coincident_source_and_listener_faces_front() {
+        let mut scene = Scene::default();
+        scene.sources[0] = Source {
+            on: true,
+            w: 0.0,
+            ..Source::default()
+        };
+        scene.listeners[0] = Listener {
+            on: true,
+            binaural: true,
+            ..Listener::default()
+        };
+        let cell = compute_binaural(&scene)[0][0].unwrap();
+        assert_eq!(cell.dirs, [(0.0, 0.0); 2]);
     }
 
     /// Gain matrix for one source and one listener given as full structs.

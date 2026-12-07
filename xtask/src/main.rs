@@ -1,4 +1,3 @@
-mod dsp;
 mod hrtf;
 
 fn main() -> nice_plug_xtask::Result<()> {
