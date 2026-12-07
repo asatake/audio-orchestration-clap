@@ -24,12 +24,14 @@ cargo xtask bundle orchestration_stage --release
 ### インストール
 
 ```sh
+rm -rf ~/Library/Audio/Plug-Ins/CLAP/OrchestrationStage.clap ~/Library/Audio/Plug-Ins/VST3/OrchestrationStage.vst3
 cp -R target/bundled/OrchestrationStage.clap ~/Library/Audio/Plug-Ins/CLAP/
 cp -R target/bundled/OrchestrationStage.vst3 ~/Library/Audio/Plug-Ins/VST3/
-touch ~/Library/Audio/Plug-Ins/CLAP/OrchestrationStage.clap ~/Library/Audio/Plug-Ins/VST3/OrchestrationStage.vst3
 ```
 
-Studio Pro はバンドルディレクトリの更新日時で再スキャンを判断するため、上書きコピー後は `touch` が必要。その後 Studio Pro を再起動する。
+既存のバンドルに上書きコピーしない。同じファイルに書き込むと macOS が古いコード署名の情報で検証し、読み込んだプロセス（Studio Pro のスキャナーを含む）を強制終了する。先に削除すると、バンドルディレクトリの更新日時も新しくなり、Studio Pro が再スキャンする。その後 Studio Pro を再起動する。
+
+スキャンに失敗したプラグインは `~/Library/Application Support/Fender/Studio Pro 8/Arm64/PluginBlocklist.settings` に登録され、以後読み込まれない。Studio Pro を終了した状態で、その `<Section>` を消す。
 
 ### Studio Pro での使い方
 
