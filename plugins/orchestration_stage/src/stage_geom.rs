@@ -349,17 +349,17 @@ pub fn yaw_from_pointer(centre: Pt, pointer: Pt, step_deg: Option<f32>) -> f32 {
     wrap_deg(deg)
 }
 
-/// New height (m) for a vertical drag: moving up raises. The snap applies to the resulting
-/// absolute height, like positions, not to the drag distance.
+/// New height (m) for a vertical drag: moving up raises, `metres_per_px` converts the travel.
+/// The snap applies to the resulting absolute height, like positions, not to the drag distance.
 pub fn height_drag(
     z0: f32,
     press_screen_y: f32,
     pointer_screen_y: f32,
-    tf: &Transform,
+    metres_per_px: f32,
     range: Range,
     grid: Option<f32>,
 ) -> f32 {
-    let z = z0 + (press_screen_y - pointer_screen_y) / tf.length(1.0);
+    let z = z0 + (press_screen_y - pointer_screen_y) * metres_per_px;
     clamp(snap_opt(z, grid), range)
 }
 
@@ -884,14 +884,18 @@ mod tests {
     fn height_drag_rises_when_the_pointer_moves_up() {
         let t = tf();
         let px = t.length(1.0);
+        let mpp = 1.0 / px;
         let range = (-5.0, 5.0);
-        assert!(approx(height_drag(1.0, 100.0, 100.0, &t, range, None), 1.0));
         assert!(approx(
-            height_drag(1.0, 100.0, 100.0 - 2.0 * px, &t, range, None),
+            height_drag(1.0, 100.0, 100.0, mpp, range, None),
+            1.0
+        ));
+        assert!(approx(
+            height_drag(1.0, 100.0, 100.0 - 2.0 * px, mpp, range, None),
             3.0
         ));
         assert!(approx(
-            height_drag(1.0, 100.0, 100.0 + px, &t, range, None),
+            height_drag(1.0, 100.0, 100.0 + px, mpp, range, None),
             0.0
         ));
     }
@@ -900,18 +904,19 @@ mod tests {
     fn height_drag_snaps_the_absolute_height_and_clamps() {
         let t = tf();
         let px = t.length(1.0);
+        let mpp = 1.0 / px;
         let range = (-5.0, 5.0);
         let g = Some(0.5);
         assert!(approx(
-            height_drag(0.3, 100.0, 100.0 - 0.1 * px, &t, range, g),
+            height_drag(0.3, 100.0, 100.0 - 0.1 * px, mpp, range, g),
             0.5
         ));
         assert!(approx(
-            height_drag(0.0, 100.0, 100.0 - 50.0 * px, &t, range, g),
+            height_drag(0.0, 100.0, 100.0 - 50.0 * px, mpp, range, g),
             5.0
         ));
         assert!(approx(
-            height_drag(0.0, 100.0, 100.0 + 50.0 * px, &t, range, g),
+            height_drag(0.0, 100.0, 100.0 + 50.0 * px, mpp, range, g),
             -5.0
         ));
     }

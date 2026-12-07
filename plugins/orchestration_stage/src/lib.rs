@@ -1,7 +1,10 @@
+mod camera;
 mod editor;
 mod params;
 mod stage_geom;
 mod stage_view;
+mod view3d;
+mod view3d_geom;
 
 use nice_plug::prelude::*;
 use params::StageParams;

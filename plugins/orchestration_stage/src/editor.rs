@@ -1,4 +1,4 @@
-use crate::params::StageParams;
+use crate::params::{StageParams, ViewMode};
 use crate::stage_geom::GRID_SPACINGS;
 use crate::stage_view::StageView;
 use nice_plug::prelude::*;
@@ -118,9 +118,21 @@ impl NiceEguiApp for StageApp {
                 let slots = self.params.listeners.iter().map(|l| &l.on);
                 step_slots(&setter, slots, enable, 1);
             }
+            ui.add_space(24.0);
+            let mode = self.params.view_mode();
+            let mut chosen = mode;
+            ui.selectable_value(&mut chosen, ViewMode::Top, "Top");
+            ui.selectable_value(&mut chosen, ViewMode::ThreeD, "3D");
+            if chosen != mode {
+                self.view.cancel_drag(&setter, &self.params);
+                self.params.set_view_mode(chosen);
+            }
         });
         ui.separator();
-        self.view.show(ui, &setter, &self.params);
+        match self.params.view_mode() {
+            ViewMode::Top => self.view.show(ui, &setter, &self.params),
+            ViewMode::ThreeD => self.view.show_3d(ui, &setter, &self.params),
+        }
     }
 
     fn editor_closed(&mut self) {

@@ -1651,6 +1651,7 @@ dependencies = [
  "nice-plug",
  "nice-plug-core",
  "nice-plug-egui",
+ "serde",
  "stage_core",
 ]
 
