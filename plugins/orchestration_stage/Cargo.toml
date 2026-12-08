@@ -14,3 +14,4 @@ nice-plug-core = "0.4.2"
 # Without `default_fonts` egui embeds no font at all and every glyph renders as a box.
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 stage_core = { path = "../../crates/stage_core" }
+serde = { version = "1", features = ["derive"] }

@@ -1,8 +1,9 @@
+use crate::camera::Camera;
 use crate::stage_geom::{grid_spacing, DEFAULT_GRID_INDEX};
 use nice_plug::prelude::*;
 use stage_core::{Listener, Scene, Source, NUM_LISTENERS, NUM_SOURCES};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 pub const SOURCE_X_RANGE: (f32, f32) = (-16.0, 16.0);
 pub const SOURCE_Y_RANGE: (f32, f32) = (-16.0, 16.0);
@@ -177,6 +178,20 @@ pub struct StageParams {
     /// Index into `stage_geom::GRID_SPACINGS`.
     #[persist = "snap_grid"]
     pub snap_grid: Arc<AtomicU8>,
+
+    /// 0 = top view, 1 = 3D view; see `ViewMode`.
+    #[persist = "view_mode"]
+    pub view_mode: Arc<AtomicU8>,
+
+    #[persist = "camera"]
+    pub camera: Arc<RwLock<Camera>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    #[default]
+    Top,
+    ThreeD,
 }
 
 impl Default for StageParams {
@@ -189,6 +204,8 @@ impl Default for StageParams {
                 .with_step_size(0.1),
             snap_on: Arc::new(AtomicBool::new(true)),
             snap_grid: Arc::new(AtomicU8::new(DEFAULT_GRID_INDEX as u8)),
+            view_mode: Arc::new(AtomicU8::new(0)),
+            camera: Arc::new(RwLock::new(Camera::default())),
         }
     }
 }
@@ -206,11 +223,72 @@ impl StageParams {
         grid_spacing(self.grid_index())
     }
 
+    /// An unknown stored value falls back to the top view.
+    pub fn view_mode(&self) -> ViewMode {
+        match self.view_mode.load(Ordering::Relaxed) {
+            1 => ViewMode::ThreeD,
+            _ => ViewMode::Top,
+        }
+    }
+
+    pub fn set_view_mode(&self, mode: ViewMode) {
+        let v = match mode {
+            ViewMode::Top => 0,
+            ViewMode::ThreeD => 1,
+        };
+        self.view_mode.store(v, Ordering::Relaxed);
+    }
+
+    /// The stored camera is host-supplied state, so it is sanitized on every read.
+    pub fn camera(&self) -> Camera {
+        // A poisoned lock still holds a plain `Copy` value that sanitizing can repair.
+        let stored = *self.camera.read().unwrap_or_else(|e| e.into_inner());
+        stored.sanitized()
+    }
+
+    pub fn set_camera(&self, camera: Camera) {
+        *self.camera.write().unwrap_or_else(|e| e.into_inner()) = camera.sanitized();
+    }
+
     pub fn to_scene(&self) -> Scene {
         Scene {
             sources: std::array::from_fn(|i| self.sources[i].to_source()),
             listeners: std::array::from_fn(|i| self.listeners[i].to_listener()),
             master_gain_db: self.master.value(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_mode_falls_back_to_top_for_unknown_values() {
+        let p = StageParams::default();
+        assert_eq!(p.view_mode(), ViewMode::Top);
+        p.set_view_mode(ViewMode::ThreeD);
+        assert_eq!(p.view_mode(), ViewMode::ThreeD);
+        p.view_mode.store(200, Ordering::Relaxed);
+        assert_eq!(p.view_mode(), ViewMode::Top);
+    }
+
+    #[test]
+    fn camera_is_sanitized_on_write_and_read() {
+        let p = StageParams::default();
+        p.set_camera(Camera {
+            azimuth_deg: 10.0,
+            elevation_deg: 500.0,
+            distance: 20.0,
+        });
+        assert_eq!(p.camera().elevation_deg, 89.0);
+        *p.camera.write().unwrap() = Camera {
+            azimuth_deg: f32::NAN,
+            elevation_deg: 0.0,
+            distance: 1000.0,
+        };
+        let c = p.camera();
+        assert_eq!(c.azimuth_deg, 0.0);
+        assert_eq!(c.distance, 80.0);
     }
 }

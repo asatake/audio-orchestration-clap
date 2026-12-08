@@ -1,8 +1,9 @@
 //! Interactive stage canvas. Geometry lives in `stage_geom`; this file turns pointer input into
 //! parameter gestures and paints the result.
 
+use crate::camera::Camera;
 use crate::params::{
-    StageParams, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
+    StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
     SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
 };
 use crate::stage_geom::{self as geom, Handle, Hit, MeGeom, Pt, Shape, Target, Transform};
@@ -13,20 +14,20 @@ use egui::{
 use nice_plug::prelude::*;
 use std::f32::consts::TAU;
 
-const SOURCE_FILL: Color32 = Color32::from_rgb(0xff, 0xff, 0x99);
-const LISTENER_FILL: Color32 = Color32::from_rgb(0x99, 0xcc, 0xff);
-const SELECTION: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
-const MARK_FILL: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x6e);
-const BADGE_STEREO: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xd8);
-const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xff, 0xa0, 0x30);
-const LABEL_GREY: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
+pub(crate) const SOURCE_FILL: Color32 = Color32::from_rgb(0xff, 0xff, 0x99);
+pub(crate) const LISTENER_FILL: Color32 = Color32::from_rgb(0x99, 0xcc, 0xff);
+pub(crate) const SELECTION: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
+pub(crate) const MARK_FILL: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x6e);
+pub(crate) const BADGE_STEREO: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xd8);
+pub(crate) const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xff, 0xa0, 0x30);
+pub(crate) const LABEL_GREY: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
 const HANDLE_SIZE: f32 = 4.0;
-const YAW_STEP_DEG: f32 = 15.0;
+pub(crate) const YAW_STEP_DEG: f32 = 15.0;
 
 /// What the pointer is currently dragging. Every variant has had `begin_set_parameter` called on
 /// the parameters it touches and must be closed with `end_drag`.
 #[derive(Clone, Copy, Debug)]
-enum Drag {
+pub(crate) enum Drag {
     Source {
         index: usize,
         grab: Pt,
@@ -49,26 +50,42 @@ enum Drag {
         target: Target,
         z0: f32,
         press_y: f32,
+        /// World metres per pixel of vertical travel, fixed when the drag starts.
+        metres_per_px: f32,
+    },
+    /// 3D view: turns the camera; touches no parameter.
+    Orbit {
+        start: Camera,
+        press: Pt,
+    },
+    /// 3D view: moves x and y on the horizontal plane at the object's height. `grab` is the
+    /// offset of the pressed plane point from the object's centre.
+    Plane {
+        target: Target,
+        grab: Pt,
+        z: f32,
     },
 }
 
 #[derive(Default)]
 pub struct StageView {
     pub selected: Option<Target>,
-    drag: Option<Drag>,
+    pub(crate) drag: Option<Drag>,
     /// Button that opened `drag`; the gesture ends when this one is released.
-    drag_button: Option<PointerButton>,
+    pub(crate) drag_button: Option<PointerButton>,
+    /// View in which `drag` was started.
+    drag_view: ViewMode,
 }
 
-fn pt(p: Pos2) -> Pt {
+pub(crate) fn pt(p: Pos2) -> Pt {
     (p.x, p.y)
 }
 
-fn pos(p: Pt) -> Pos2 {
+pub(crate) fn pos(p: Pt) -> Pos2 {
     Pos2::new(p.0, p.1)
 }
 
-fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
+pub(crate) fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
     let s = &params.sources[i];
     s.on.value().then(|| Shape {
         x: s.x.value(),
@@ -79,7 +96,7 @@ fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
     })
 }
 
-fn listener_geom(params: &StageParams, i: usize) -> Option<MeGeom> {
+pub(crate) fn listener_geom(params: &StageParams, i: usize) -> Option<MeGeom> {
     let l = &params.listeners[i];
     l.on.value().then(|| MeGeom {
         x: l.x.value(),
@@ -88,18 +105,29 @@ fn listener_geom(params: &StageParams, i: usize) -> Option<MeGeom> {
     })
 }
 
-fn set(setter: &ParamSetter, param: &FloatParam, value: f32) {
+pub(crate) fn scene_slots(params: &StageParams) -> (Vec<Option<Shape>>, Vec<Option<MeGeom>>) {
+    (
+        (0..params.sources.len())
+            .map(|i| source_shape(params, i))
+            .collect(),
+        (0..params.listeners.len())
+            .map(|i| listener_geom(params, i))
+            .collect(),
+    )
+}
+
+pub(crate) fn set(setter: &ParamSetter, param: &FloatParam, value: f32) {
     setter.set_parameter(param, value);
 }
 
-fn height_param(params: &StageParams, target: Target) -> &FloatParam {
+pub(crate) fn height_param(params: &StageParams, target: Target) -> &FloatParam {
     match target {
         Target::Source(i) => &params.sources[i].z,
         Target::Me(k) => &params.listeners[k].z,
     }
 }
 
-fn height_range(target: Target) -> (f32, f32) {
+pub(crate) fn height_range(target: Target) -> (f32, f32) {
     match target {
         Target::Source(_) => SOURCE_Z_RANGE,
         Target::Me(_) => LISTENER_Z_RANGE,
@@ -121,16 +149,21 @@ fn drag_params(params: &StageParams, drag: Drag) -> Vec<&FloatParam> {
         }
         Drag::ListenerYaw { index } => vec![&params.listeners[index].yaw],
         Drag::Height { target, .. } => vec![height_param(params, target)],
+        Drag::Plane { target, .. } => match target {
+            Target::Source(i) => vec![&params.sources[i].x, &params.sources[i].y],
+            Target::Me(k) => vec![&params.listeners[k].x, &params.listeners[k].y],
+        },
+        Drag::Orbit { .. } => Vec::new(),
     }
 }
 
-fn begin_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
+pub(crate) fn begin_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
     for p in drag_params(params, drag) {
         setter.begin_set_parameter(p);
     }
 }
 
-fn end_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
+pub(crate) fn end_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
     for p in drag_params(params, drag).into_iter().rev() {
         setter.end_set_parameter(p);
     }
@@ -138,9 +171,9 @@ fn end_drag(setter: &ParamSetter, params: &StageParams, drag: Drag) {
 
 /// Snap settings of the current frame: `grid` for positions, sizes and heights, `step` for yaw.
 #[derive(Clone, Copy)]
-struct Snap {
-    grid: Option<f32>,
-    step: Option<f32>,
+pub(crate) struct Snap {
+    pub grid: Option<f32>,
+    pub step: Option<f32>,
 }
 
 fn apply_drag(
@@ -201,21 +234,35 @@ fn apply_drag(
                 geom::yaw_from_pointer(centre, pointer, snap.step),
             );
         }
-        Drag::Height {
-            target,
+        Drag::Height { .. } => apply_height(setter, params, drag, pointer_screen.1, snap),
+        Drag::Orbit { .. } | Drag::Plane { .. } => {}
+    }
+}
+
+/// Applies a `Drag::Height` for the pointer's current screen y; other drags are ignored.
+pub(crate) fn apply_height(
+    setter: &ParamSetter,
+    params: &StageParams,
+    drag: Drag,
+    pointer_y: f32,
+    snap: Snap,
+) {
+    if let Drag::Height {
+        target,
+        z0,
+        press_y,
+        metres_per_px,
+    } = drag
+    {
+        let z = geom::height_drag(
             z0,
             press_y,
-        } => {
-            let z = geom::height_drag(
-                z0,
-                press_y,
-                pointer_screen.1,
-                tf,
-                height_range(target),
-                snap.grid,
-            );
-            set(setter, height_param(params, target), z);
-        }
+            pointer_y,
+            metres_per_px,
+            height_range(target),
+            snap.grid,
+        );
+        set(setter, height_param(params, target), z);
     }
 }
 
@@ -232,6 +279,7 @@ fn start_drag(
             target,
             z0: height_param(params, target).value(),
             press_y: origin.1,
+            metres_per_px: 1.0 / tf.length(1.0),
         });
     }
     let world = tf.to_world(origin);
@@ -258,6 +306,50 @@ fn start_drag(
 }
 
 impl StageView {
+    /// Opens `drag`: calls `begin_set_parameter` on what it touches and remembers who owns it.
+    pub(crate) fn begin_gesture(
+        &mut self,
+        setter: &ParamSetter,
+        params: &StageParams,
+        drag: Drag,
+        button: PointerButton,
+        view: ViewMode,
+    ) {
+        begin_drag(setter, params, drag);
+        self.drag = Some(drag);
+        self.drag_button = Some(button);
+        self.drag_view = view;
+    }
+
+    /// Closes a gesture opened in another view; the drag state only makes sense for the geometry
+    /// it was started with.
+    pub(crate) fn cancel_drag_from_other_view(
+        &mut self,
+        setter: &ParamSetter,
+        params: &StageParams,
+        view: ViewMode,
+    ) {
+        if self.drag.is_some() && self.drag_view != view {
+            self.cancel_drag(setter, params);
+        }
+    }
+
+    /// Clears a selection that points at a disabled slot.
+    pub(crate) fn drop_disabled_selection(
+        &mut self,
+        shapes: &[Option<Shape>],
+        mes: &[Option<MeGeom>],
+    ) {
+        let enabled = match self.selected {
+            Some(Target::Source(i)) => shapes[i].is_some(),
+            Some(Target::Me(k)) => mes[k].is_some(),
+            None => true,
+        };
+        if !enabled {
+            self.selected = None;
+        }
+    }
+
     /// Closes a gesture that is still open, e.g. when the editor goes away mid-drag.
     pub fn cancel_drag(&mut self, setter: &ParamSetter, params: &StageParams) {
         self.drag_button = None;
@@ -331,20 +423,10 @@ impl StageView {
         let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = response.rect;
         let tf = Transform::fit((rect.left(), rect.top(), rect.width(), rect.height()));
+        self.cancel_drag_from_other_view(setter, params, ViewMode::Top);
 
-        let shapes: Vec<Option<Shape>> = (0..params.sources.len())
-            .map(|i| source_shape(params, i))
-            .collect();
-        let mes: Vec<Option<MeGeom>> = (0..params.listeners.len())
-            .map(|i| listener_geom(params, i))
-            .collect();
-        let enabled = |t: Target| match t {
-            Target::Source(i) => shapes[i].is_some(),
-            Target::Me(k) => mes[k].is_some(),
-        };
-        if self.selected.is_some_and(|t| !enabled(t)) {
-            self.selected = None;
-        }
+        let (shapes, mes) = scene_slots(params);
+        self.drop_disabled_selection(&shapes, &mes);
 
         // The button state is checked directly: the pointer may be released outside the canvas
         // or the window, where the response would not report the end of the drag.
@@ -363,9 +445,7 @@ impl StageView {
                 if let Some(hit) = geom::hit_test(&tf, &shapes, &mes, self.selected, origin) {
                     self.selected = Some(hit.target());
                     if let Some(drag) = start_drag(hit, origin, &tf, params, button) {
-                        begin_drag(setter, params, drag);
-                        self.drag = Some(drag);
-                        self.drag_button = Some(button);
+                        self.begin_gesture(setter, params, drag, button, ViewMode::Top);
                     }
                 }
             }
@@ -495,7 +575,7 @@ fn translated(points: &[Pos2], by: Pt) -> Vec<Pos2> {
     points.iter().map(|p| *p + Vec2::new(by.0, by.1)).collect()
 }
 
-fn paint_body(
+pub(crate) fn paint_body(
     painter: &egui::Painter,
     points: Vec<Pos2>,
     fill: Color32,
@@ -549,7 +629,28 @@ fn paint_rotate_circle(painter: &egui::Painter, c: Pos2) {
     );
 }
 
-fn paint_height_label(painter: &egui::Painter, top: Pos2, z: f32) {
+pub(crate) fn paint_badge(painter: &egui::Painter, badge: Rect, binaural: bool) {
+    painter.rect(
+        badge,
+        2.0,
+        if binaural {
+            BADGE_BINAURAL
+        } else {
+            BADGE_STEREO
+        },
+        Stroke::new(1.0, Color32::BLACK),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        if binaural { "BI" } else { "ST" },
+        FontId::proportional(11.0),
+        Color32::BLACK,
+    );
+}
+
+pub(crate) fn paint_height_label(painter: &egui::Painter, top: Pos2, z: f32) {
     painter.text(
         top,
         Align2::CENTER_TOP,
@@ -691,25 +792,7 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         }
         let (min, max) = geom::me_badge_rect(tf, centre_world);
         let badge = Rect::from_min_max(pos(min), pos(max));
-        let binaural = params.listeners[k].binaural.value();
-        painter.rect(
-            badge,
-            2.0,
-            if binaural {
-                BADGE_BINAURAL
-            } else {
-                BADGE_STEREO
-            },
-            Stroke::new(1.0, Color32::BLACK),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            if binaural { "BI" } else { "ST" },
-            FontId::proportional(11.0),
-            Color32::BLACK,
-        );
+        paint_badge(painter, badge, params.listeners[k].binaural.value());
         if ctx.shows_height(target, z) {
             paint_height_label(
                 painter,
