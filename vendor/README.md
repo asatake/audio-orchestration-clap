@@ -4,6 +4,6 @@ crates.io から取得したクレートに、上流で修正されていない�
 
 | クレート | 版 | 当てている修正 |
 | --- | --- | --- |
-| `nice-plug` | 0.4.2 | VST3 の追加出力バスを kAux ではなく kMain として報告する（Studio Pro が kAux 出力を有効化できないため） |
+| `nice-plug` | 0.4.2 | VST3 の追加出力バスを kAux ではなく kMain として報告する（Studio Pro はエフェクトでもインストゥルメントでも kAux の出力を使えないため） |
 | `nice-plug` | 0.4.2 | VST3 `setBusArrangements` の補助バス番号のずれを直す（メイン入力がないと配列の範囲外を読む） |
 | `nice-plug-core` | 0.4.2 | `AudioIOLayout::main_output_name` がメイン入力の名前を返していたのを、メイン出力の名前を返すようにする |
