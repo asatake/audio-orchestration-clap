@@ -14,13 +14,29 @@ use egui::{
 use nice_plug::prelude::*;
 use std::f32::consts::TAU;
 
-pub(crate) const SOURCE_FILL: Color32 = Color32::from_rgb(0xff, 0xff, 0x99);
-pub(crate) const LISTENER_FILL: Color32 = Color32::from_rgb(0x99, 0xcc, 0xff);
 pub(crate) const SELECTION: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
-pub(crate) const MARK_FILL: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x6e);
-pub(crate) const BADGE_STEREO: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xd8);
-pub(crate) const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xff, 0xa0, 0x30);
-pub(crate) const LABEL_GREY: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
+/// Fills of the four cone bands from the mouth towards the throat, then the throat rectangle.
+const HORN_FILLS: [Color32; 5] = [
+    Color32::from_rgb(0xf6, 0xc7, 0x5a),
+    Color32::from_rgb(0xe9, 0xb0, 0x48),
+    Color32::from_rgb(0xd9, 0x9a, 0x37),
+    Color32::from_rgb(0xc4, 0x86, 0x2b),
+    Color32::from_rgb(0x9c, 0x6a, 0x1f),
+];
+const HORN_LIP: Color32 = Color32::from_rgb(0xfd, 0xe9, 0xb0);
+const HORN_LETTER: Color32 = Color32::from_rgb(0xf3, 0xd7, 0x9a);
+const HORN_NUMBER: Color32 = Color32::from_rgb(0xf6, 0xc7, 0x5a);
+const HORN_NUMBER_STROKE: Color32 = Color32::from_rgb(0xe0, 0xa4, 0x3a);
+const LISTENER_CYAN: Color32 = Color32::from_rgb(0x5a, 0xd8, 0xf0);
+const LISTENER_NAME: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe0);
+const BADGE_STEREO: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x45);
+const BADGE_STEREO_TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xe0, 0x7a, 0x24);
+/// Pixels from the mouth ends to the L / R letters, and from the throat to the number badge.
+const LETTER_OUTSET: f32 = 9.0;
+const LETTER_FRONT_OFFSET: f32 = 3.0;
+pub(crate) const NUMBER_OUTSET: f32 = 14.0;
+const RING_SEGMENTS: usize = 48;
 const HANDLE_SIZE: f32 = 4.0;
 pub(crate) const YAW_STEP_DEG: f32 = 15.0;
 
@@ -215,7 +231,7 @@ fn apply_drag(
             set(
                 setter,
                 &s.yaw,
-                geom::yaw_from_pointer(centre, pointer, snap.step),
+                geom::mouth_yaw_from_pointer(centre, pointer, snap.step),
             );
         }
         Drag::Listener { index, grab } => {
@@ -532,6 +548,7 @@ impl StageView {
             height_target,
             hovered,
             rect,
+            background: ui.visuals().panel_fill,
         };
         paint(&painter, &ctx);
     }
@@ -548,6 +565,8 @@ struct PaintCtx<'a> {
     height_target: Option<Target>,
     hovered: Option<Target>,
     rect: Rect,
+    /// Canvas colour, used to hide the grid behind rings and number badges.
+    background: Color32,
 }
 
 impl PaintCtx<'_> {
@@ -556,54 +575,84 @@ impl PaintCtx<'_> {
     }
 }
 
-fn source_outline(tf: &Transform, shape: &Shape) -> Vec<Pos2> {
-    const SEGMENTS: usize = 48;
-    let c = tf.to_screen((shape.x, shape.y));
-    let (uw, ud) = geom::screen_axes(shape.yaw_deg);
-    let rx = tf.length(shape.w) * 0.5;
-    let ry = tf.length(shape.d) * 0.5;
-    (0..SEGMENTS)
-        .map(|i| {
-            let t = TAU * i as f32 / SEGMENTS as f32;
-            let (a, b) = (rx * t.cos(), ry * t.sin());
-            Pos2::new(c.0 + uw.0 * a + ud.0 * b, c.1 + uw.1 * a + ud.1 * b)
-        })
-        .collect()
-}
-
 fn translated(points: &[Pos2], by: Pt) -> Vec<Pos2> {
     points.iter().map(|p| *p + Vec2::new(by.0, by.1)).collect()
 }
 
-pub(crate) fn paint_body(
+/// Strokes a closed outline, dashed for objects below the ground plane.
+fn paint_outline(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashed: bool) {
+    if points.len() < 2 {
+        return;
+    }
+    if dashed {
+        let mut closed = points.to_vec();
+        closed.push(points[0]);
+        painter.extend(egui::Shape::dashed_line(&closed, stroke, 5.0, 3.0));
+    } else {
+        painter.add(egui::Shape::closed_line(points.to_vec(), stroke));
+    }
+}
+
+/// Paints a horn from its screen-space parts: the four cone bands and the throat in
+/// `pieces`, the lip line along the mouth, and the outline.
+pub(crate) fn paint_horn(
     painter: &egui::Painter,
-    points: Vec<Pos2>,
-    fill: Color32,
+    pieces: &[Vec<Pos2>],
+    lip: Option<[Pos2; 2]>,
+    outline: &[Pos2],
     selected: bool,
     dashed: bool,
 ) {
-    let (width, color) = if selected {
-        (2.5, SELECTION)
-    } else {
-        (1.0, Color32::BLACK)
-    };
-    if dashed {
-        let mut closed = points.clone();
-        closed.push(points[0]);
-        painter.add(egui::Shape::convex_polygon(points, fill, PathStroke::NONE));
-        painter.extend(egui::Shape::dashed_line(
-            &closed,
-            Stroke::new(width, color),
-            5.0,
-            3.0,
-        ));
-    } else {
-        painter.add(egui::Shape::convex_polygon(
-            points,
-            fill,
-            PathStroke::new(width, color),
-        ));
+    for (points, fill) in pieces.iter().zip(HORN_FILLS) {
+        if points.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(
+                points.clone(),
+                fill,
+                PathStroke::NONE,
+            ));
+        }
     }
+    if let Some(lip) = lip {
+        painter.line_segment(lip, Stroke::new(2.0, HORN_LIP));
+    }
+    let stroke = if selected {
+        Stroke::new(2.5, SELECTION)
+    } else {
+        Stroke::new(1.0, Color32::from_black_alpha(90))
+    };
+    paint_outline(painter, outline, stroke, dashed);
+}
+
+/// Boxed source number centred on `anchor`; returns its rectangle.
+pub(crate) fn paint_number_badge(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    number: usize,
+    font: f32,
+    background: Color32,
+    selected: bool,
+) -> Rect {
+    let text_color = if selected { SELECTION } else { HORN_NUMBER };
+    let galley = painter.layout_no_wrap(number.to_string(), FontId::proportional(font), text_color);
+    let rect = Rect::from_center_size(anchor, galley.size() + Vec2::new(8.0, 2.0));
+    let stroke = if selected {
+        Stroke::new(1.5, SELECTION)
+    } else {
+        Stroke::new(1.0, HORN_NUMBER_STROKE)
+    };
+    painter.rect(rect, 4.0, background, stroke, egui::StrokeKind::Inside);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    rect
+}
+
+pub(crate) fn paint_letter(painter: &egui::Painter, at: Pos2, label: &str) {
+    painter.text(
+        at,
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.0),
+        HORN_LETTER,
+    );
 }
 
 fn paint_handle_square(painter: &egui::Painter, c: Pos2) {
@@ -629,24 +678,55 @@ fn paint_rotate_circle(painter: &egui::Painter, c: Pos2) {
     );
 }
 
-pub(crate) fn paint_badge(painter: &egui::Painter, badge: Rect, binaural: bool) {
-    painter.rect(
-        badge,
-        2.0,
-        if binaural {
-            BADGE_BINAURAL
-        } else {
-            BADGE_STEREO
-        },
-        Stroke::new(1.0, Color32::BLACK),
-        egui::StrokeKind::Inside,
+/// Listener ring on the canvas colour so that the grid does not show through; `points` is the
+/// ring outline in screen space.
+pub(crate) fn paint_ring(
+    painter: &egui::Painter,
+    points: Vec<Pos2>,
+    background: Color32,
+    selected: bool,
+    dashed: bool,
+) {
+    painter.add(egui::Shape::convex_polygon(
+        points.clone(),
+        background,
+        PathStroke::NONE,
+    ));
+    let color = if selected { SELECTION } else { LISTENER_CYAN };
+    paint_outline(painter, &points, Stroke::new(3.0, color), dashed);
+}
+
+pub(crate) fn paint_listener_mark(painter: &egui::Painter, triangle: Vec<Pos2>) {
+    painter.add(egui::Shape::convex_polygon(
+        triangle,
+        LISTENER_CYAN,
+        PathStroke::NONE,
+    ));
+}
+
+pub(crate) fn paint_listener_name(painter: &egui::Painter, top: Pos2, k: usize, font: f32) {
+    painter.text(
+        top,
+        Align2::CENTER_TOP,
+        format!("Listener {}", k + 1),
+        FontId::proportional(font),
+        LISTENER_NAME,
     );
+}
+
+pub(crate) fn paint_badge(painter: &egui::Painter, badge: Rect, binaural: bool) {
+    let (fill, text) = if binaural {
+        (BADGE_BINAURAL, Color32::WHITE)
+    } else {
+        (BADGE_STEREO, BADGE_STEREO_TEXT)
+    };
+    painter.rect(badge, 5.0, fill, Stroke::NONE, egui::StrokeKind::Inside);
     painter.text(
         badge.center(),
         Align2::CENTER_CENTER,
         if binaural { "BI" } else { "ST" },
-        FontId::proportional(11.0),
-        Color32::BLACK,
+        FontId::proportional(12.0),
+        text,
     );
 }
 
@@ -660,6 +740,37 @@ pub(crate) fn paint_height_label(painter: &egui::Painter, top: Pos2, z: f32) {
     );
 }
 
+fn circle_points(centre: Pos2, radius: f32) -> Vec<Pos2> {
+    (0..RING_SEGMENTS)
+        .map(|i| {
+            let t = TAU * i as f32 / RING_SEGMENTS as f32;
+            centre + Vec2::new(radius * t.cos(), radius * t.sin())
+        })
+        .collect()
+}
+
+/// A source's horn mapped to screen pixels.
+struct SourceScreen {
+    pieces: Vec<Vec<Pos2>>,
+    hull: Vec<Pos2>,
+    outline: Vec<Pos2>,
+}
+
+fn source_screen(tf: &Transform, shape: &Shape) -> SourceScreen {
+    let horn = geom::horn(shape);
+    let map = |p: &Pt| pos(tf.to_screen(*p));
+    SourceScreen {
+        pieces: horn
+            .bands
+            .iter()
+            .chain(std::iter::once(&horn.throat))
+            .map(|q| q.iter().map(map).collect())
+            .collect(),
+        hull: horn.hull.iter().map(map).collect(),
+        outline: horn.outline.iter().map(map).collect(),
+    }
+}
+
 fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
     let tf = ctx.tf;
     let params = ctx.params;
@@ -667,14 +778,14 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
 
     let shadow_fill = Color32::from_black_alpha(70);
     let shadow_line = Stroke::new(1.0, Color32::from_black_alpha(110));
-    let source_outlines: Vec<Option<Vec<Pos2>>> = ctx
+    let screens: Vec<Option<SourceScreen>> = ctx
         .shapes
         .iter()
-        .map(|s| s.as_ref().map(|s| source_outline(tf, s)))
+        .map(|s| s.as_ref().map(|s| source_screen(tf, s)))
         .collect();
 
     for (i, shape) in ctx.shapes.iter().enumerate() {
-        let (Some(shape), Some(points)) = (shape, &source_outlines[i]) else {
+        let (Some(shape), Some(screen)) = (shape, &screens[i]) else {
             continue;
         };
         let z = params.sources[i].z.value();
@@ -682,7 +793,7 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
             let off = geom::shadow_offset(tf, z);
             let c = pos(tf.to_screen((shape.x, shape.y)));
             painter.add(egui::Shape::convex_polygon(
-                translated(points, off),
+                translated(&screen.hull, off),
                 shadow_fill,
                 PathStroke::NONE,
             ));
@@ -695,45 +806,58 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         if z != 0.0 {
             let off = geom::shadow_offset(tf, z);
             let c = pos(tf.to_screen((m.x, m.y)));
-            painter.add(egui::Shape::convex_polygon(
-                hexagon_points(c + Vec2::new(off.0, off.1)),
+            painter.circle_filled(
+                c + Vec2::new(off.0, off.1),
+                geom::LISTENER_RING_RADIUS,
                 shadow_fill,
-                PathStroke::NONE,
-            ));
+            );
             painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
         }
     }
 
     for (i, shape) in ctx.shapes.iter().enumerate() {
-        let (Some(shape), Some(points)) = (shape, &source_outlines[i]) else {
+        let (Some(shape), Some(screen)) = (shape, &screens[i]) else {
             continue;
         };
         let z = params.sources[i].z.value();
         let selected = ctx.selected == Some(Target::Source(i));
-        paint_body(painter, points.clone(), SOURCE_FILL, selected, z < 0.0);
-        let center = pos(tf.to_screen((shape.x, shape.y)));
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            format!("{}", i + 1),
-            FontId::proportional(14.0),
-            Color32::BLACK,
+        let centre = pos(tf.to_screen((shape.x, shape.y)));
+        let end = |sign: f32| pos(tf.to_screen(geom::mouth_end(shape, sign)));
+        let (left, right) = (end(-1.0), end(1.0));
+        paint_horn(
+            painter,
+            &screen.pieces,
+            Some([left, right]),
+            &screen.outline,
+            selected,
+            z < 0.0,
         );
-        let (uw, _) = geom::screen_axes(shape.yaw_deg);
-        // A minimum distance keeps the labels off the number when the ellipse is small.
-        let along = (tf.length(shape.w) * 0.5 * 0.7).max(9.0);
-        for (label, sign) in [("L", -1.0), ("R", 1.0)] {
-            painter.text(
-                center + Vec2::new(uw.0, uw.1) * (sign * along),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(10.0),
-                LABEL_GREY,
+        let (uw, ud) = geom::screen_axes(shape.yaw_deg);
+        // Just outside the mouth ends, nudged towards the front so they clear the lip.
+        for (label, end, sign) in [("L", left, -1.0), ("R", right, 1.0)] {
+            let shift = Vec2::new(
+                uw.0 * sign * LETTER_OUTSET - ud.0 * LETTER_FRONT_OFFSET,
+                uw.1 * sign * LETTER_OUTSET - ud.1 * LETTER_FRONT_OFFSET,
             );
+            paint_letter(painter, end + shift, label);
         }
+        let throat = pos(tf.to_screen(geom::throat_end(shape)));
+        let number = paint_number_badge(
+            painter,
+            throat + Vec2::new(ud.0, ud.1) * NUMBER_OUTSET,
+            i + 1,
+            13.0,
+            ctx.background,
+            selected,
+        );
         if ctx.shows_height(Target::Source(i), z) {
-            let bottom = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-            paint_height_label(painter, Pos2::new(center.x, bottom + 3.0), z);
+            let body_bottom = screen.hull.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            let (x, bottom) = if number.bottom() > body_bottom {
+                (number.center().x, number.bottom())
+            } else {
+                (centre.x, body_bottom)
+            };
+            paint_height_label(painter, Pos2::new(x, bottom + 3.0), z);
         }
     }
 
@@ -751,9 +875,9 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         for handle in Handle::ALL {
             paint_handle_square(painter, pos(geom::handle_pos(tf, &shape, handle)));
         }
-        let top = pos(geom::handle_pos(tf, &shape, Handle::Top));
+        let mouth_centre = pos(tf.to_screen((shape.x, shape.y)));
         let rotate = pos(geom::rotate_handle_pos(tf, &shape));
-        painter.line_segment([top, rotate], Stroke::new(1.0, Color32::BLACK));
+        painter.line_segment([mouth_centre, rotate], Stroke::new(1.0, Color32::BLACK));
         paint_rotate_circle(painter, rotate);
     }
 
@@ -761,41 +885,30 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         let Some(m) = m else { continue };
         let target = Target::Listener(k);
         let z = params.listeners[k].z.value();
-        let centre_world = (m.x, m.y);
-        let center = pos(tf.to_screen(centre_world));
+        let centre = tf.to_screen((m.x, m.y));
         let selected = ctx.selected == Some(target);
-        paint_body(
+        paint_ring(
             painter,
-            hexagon_points(center),
-            LISTENER_FILL,
+            circle_points(pos(centre), geom::LISTENER_RING_RADIUS),
+            ctx.background,
             selected,
             z < 0.0,
         );
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            format!("Listener {}", k + 1),
-            FontId::proportional(14.0),
-            Color32::BLACK,
+        paint_listener_mark(
+            painter,
+            geom::listener_mark_points(centre, m.yaw_deg)
+                .map(pos)
+                .to_vec(),
         );
-        let mark = geom::listener_mark_points(tf, centre_world, m.yaw_deg).map(pos);
-        painter.add(egui::Shape::convex_polygon(
-            mark.to_vec(),
-            MARK_FILL,
-            PathStroke::new(1.0, Color32::BLACK),
-        ));
         if selected || ctx.live == Some(target) {
             paint_rotate_circle(
                 painter,
-                pos(geom::listener_rotate_handle_pos(
-                    tf,
-                    centre_world,
-                    m.yaw_deg,
-                )),
+                pos(geom::listener_rotate_handle_pos(centre, m.yaw_deg)),
             );
         }
-        let (min, max) = geom::listener_badge_rect(tf, centre_world);
-        let badge = Rect::from_min_max(pos(min), pos(max));
+        let labels = geom::listener_layout(centre, m.yaw_deg);
+        paint_listener_name(painter, pos(labels.name_top), k, geom::LISTENER_NAME_FONT);
+        let badge = Rect::from_min_max(pos(labels.badge.0), pos(labels.badge.1));
         paint_badge(painter, badge, params.listeners[k].binaural.value());
         if ctx.shows_height(target, z) {
             paint_height_label(
@@ -842,14 +955,4 @@ fn resize_cursor(tf: &Transform, shape: &Shape, handle: Handle) -> CursorIcon {
     } else {
         CursorIcon::ResizeVertical
     }
-}
-
-fn hexagon_points(center: Pos2) -> Vec<Pos2> {
-    let (rx, ry) = geom::LISTENER_RADII;
-    (0..6)
-        .map(|i| {
-            let t = TAU * i as f32 / 6.0;
-            center + Vec2::new(rx * t.cos(), ry * t.sin())
-        })
-        .collect()
 }

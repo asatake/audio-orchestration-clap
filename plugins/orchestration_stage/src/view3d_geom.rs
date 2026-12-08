@@ -1,20 +1,24 @@
 //! Scene geometry of the 3D view without any GUI dependency: projected outlines, paint order
-//! and hit testing. Sources and Listeners are horizontal discs at their own height.
+//! and hit testing. Sources are horns and Listeners are rings, both lying flat at their own height.
 
 use crate::camera::{Projection, V3};
-use crate::stage_geom::{ListenerGeom, Pt, Shape, Target};
+use crate::stage_geom::{self as geom, ListenerGeom, Pt, Shape, Target, LISTENER_NAME_HEIGHT};
 use std::f32::consts::TAU;
 
-/// Circumradius (m) of the Listener hexagon. Like the top view, the hexagon is not rotated by yaw.
-pub const LISTENER_HEX_RADIUS: f32 = 0.75;
+/// World radius (m) of the Listener ring. Like the top view, the ring is not affected by yaw.
+pub const LISTENER_RADIUS_3D: f32 = 0.6;
 /// Pixel radius around an object's centre that always counts as the body, so far-away objects
 /// stay grabbable.
 pub const MIN_PICK_PX: f32 = 8.0;
-const ELLIPSE_SEGMENTS: usize = 48;
+const RING_SEGMENTS: usize = 32;
+/// Facing mark in the ring's plane: distances (m) from the ring's edge to its base and tip, and
+/// its half-width.
+const MARK_BASE: f32 = 0.06;
+const MARK_TIP: f32 = 0.4;
 const MARK_HALF_BASE: f32 = 0.2;
-const MARK_LENGTH: f32 = 0.35;
-const BADGE_SIZE: Pt = (28.0, 16.0);
-const BADGE_GAP: f32 = 4.0;
+/// Pixels from a mouth end to its L / R letter, and from the throat to the number badge.
+const LETTER_OUTSET_PX: f32 = 9.0;
+const NUMBER_OUTSET_PX: f32 = 14.0;
 
 /// One paintable and pickable object, projected for the current frame.
 #[derive(Clone, Debug)]
@@ -23,14 +27,26 @@ pub struct Item {
     pub depth: f32,
     pub centre: Pt,
     pub z: f32,
-    /// Projected, near-clipped outline (convex).
+    /// Projected, near-clipped hull of a horn or ring of a Listener (convex).
     pub body: Vec<Pt>,
     /// Same outline on the z = 0 plane; empty when `z` is 0.
     pub shadow: Vec<Pt>,
     /// Vertical line from the body down (or up) to the z = 0 plane.
     pub stem: Option<(Pt, Pt)>,
+    /// Horn cone bands then throat, projected and near-clipped; empty for Listeners.
+    pub pieces: Vec<Vec<Pt>>,
+    /// Closed horn outline; empty for Listeners.
+    pub outline: Vec<Pt>,
+    /// Mouth line of a horn.
+    pub lip: Option<(Pt, Pt)>,
+    /// Centre of a horn's number badge, beyond the throat.
+    pub number_at: Option<Pt>,
+    /// Positions of the L and R letters, outside the mouth ends.
+    pub letters_at: Option<(Pt, Pt)>,
     /// Facing mark of a Listener; empty for sources.
     pub mark: Vec<Pt>,
+    /// Top centre of a Listener's name.
+    pub name_top: Option<Pt>,
     /// Screen rect `(min, max)` of a Listener's mode badge.
     pub badge: Option<(Pt, Pt)>,
 }
@@ -55,47 +71,31 @@ fn at_height(points: &[(f32, f32)], z: f32) -> Vec<V3> {
     points.iter().map(|&(x, y)| [x, y, z]).collect()
 }
 
-fn ellipse_outline(shape: &Shape) -> Vec<(f32, f32)> {
-    let (s, c) = shape.yaw_deg.to_radians().sin_cos();
-    let (uw, ud) = ((c, -s), (s, c));
-    let (rx, ry) = (shape.w * 0.5, shape.d * 0.5);
-    (0..ELLIPSE_SEGMENTS)
-        .map(|i| {
-            let t = TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
-            let (a, b) = (rx * t.cos(), ry * t.sin());
-            (shape.x + uw.0 * a + ud.0 * b, shape.y + uw.1 * a + ud.1 * b)
-        })
-        .collect()
+fn unit(v: Pt) -> Option<Pt> {
+    let len = v.0.hypot(v.1);
+    (len > 1e-3).then(|| (v.0 / len, v.1 / len))
 }
 
-fn hexagon_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
-    (0..6)
+fn ring_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
+    (0..RING_SEGMENTS)
         .map(|i| {
-            let t = TAU * i as f32 / 6.0;
+            let t = TAU * i as f32 / RING_SEGMENTS as f32;
             (
-                m.x + LISTENER_HEX_RADIUS * t.cos(),
-                m.y + LISTENER_HEX_RADIUS * t.sin(),
+                m.x + LISTENER_RADIUS_3D * t.cos(),
+                m.y + LISTENER_RADIUS_3D * t.sin(),
             )
         })
         .collect()
 }
 
-/// Distance from the hexagon centre to its outline in the direction `angle` (radians from +x).
-fn hexagon_radius_towards(angle: f32) -> f32 {
-    let apothem = LISTENER_HEX_RADIUS * 30f32.to_radians().cos();
-    // Vertices sit at multiples of 60 degrees, so edge normals sit halfway between them.
-    let rel = angle.to_degrees().rem_euclid(60.0) - 30.0;
-    apothem / rel.to_radians().cos()
-}
-
-/// Triangle in the Listener's plane: base on the hexagon outline along the facing direction, tip
-/// pointing outwards.
+/// Triangle in the Listener's plane, just outside the ring and pointing along the facing
+/// direction.
 fn mark_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
     let (s, c) = m.yaw_deg.to_radians().sin_cos();
     let f = (s, c);
     let side = (-f.1, f.0);
-    let reach = hexagon_radius_towards(f.1.atan2(f.0));
-    let base = (m.x + f.0 * reach, m.y + f.1 * reach);
+    let along = |d: f32| (m.x + f.0 * d, m.y + f.1 * d);
+    let base = along(LISTENER_RADIUS_3D + MARK_BASE);
     vec![
         (
             base.0 - side.0 * MARK_HALF_BASE,
@@ -105,46 +105,109 @@ fn mark_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
             base.0 + side.0 * MARK_HALF_BASE,
             base.1 + side.1 * MARK_HALF_BASE,
         ),
-        (base.0 + f.0 * MARK_LENGTH, base.1 + f.1 * MARK_LENGTH),
+        along(LISTENER_RADIUS_3D + MARK_TIP),
     ]
 }
 
-fn build_item(
+/// Projects `outline` at height `z`, and again at z = 0 with the stem when `z` is not 0.
+fn body_shadow_stem(
     proj: &Projection,
-    target: Target,
     centre: V3,
     outline: &[(f32, f32)],
-    mark: Option<&[(f32, f32)]>,
-) -> Option<Item> {
-    let (screen, depth) = proj.project(centre)?;
+) -> (Vec<Pt>, Vec<Pt>, Option<(Pt, Pt)>) {
     let z = centre[2];
     let body = proj.clip_polygon(&at_height(outline, z));
-    let (shadow, stem) = if z != 0.0 {
+    if z != 0.0 {
         (
+            body,
             proj.clip_polygon(&at_height(outline, 0.0)),
             proj.clip_segment(centre, [centre[0], centre[1], 0.0]),
         )
     } else {
-        (Vec::new(), None)
-    };
-    let badge = mark.map(|_| {
-        let bottom = body.iter().map(|p| p.1).fold(screen.1, f32::max);
-        let top = bottom + BADGE_GAP;
+        (body, Vec::new(), None)
+    }
+}
+
+fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
+    let centre = [s.x, s.y, z];
+    let (screen, depth) = proj.project(centre)?;
+    let horn = geom::horn(s);
+    let (body, shadow, stem) = body_shadow_stem(proj, centre, &horn.hull);
+    let lift = |q: &[Pt]| proj.clip_polygon(&at_height(q, z));
+    let pieces = horn
+        .bands
+        .iter()
+        .chain(std::iter::once(&horn.throat))
+        .map(|q| lift(q))
+        .collect();
+    let end = |p: Pt| proj.project([p.0, p.1, z]).map(|(q, _)| q);
+    let (left, right) = (geom::mouth_end(s, -1.0), geom::mouth_end(s, 1.0));
+    let number_at = end(geom::throat_end(s)).map(|throat| {
+        let dir = unit((throat.0 - screen.0, throat.1 - screen.1)).unwrap_or((0.0, -1.0));
         (
-            (screen.0 - BADGE_SIZE.0 * 0.5, top),
-            (screen.0 + BADGE_SIZE.0 * 0.5, top + BADGE_SIZE.1),
+            throat.0 + dir.0 * NUMBER_OUTSET_PX,
+            throat.1 + dir.1 * NUMBER_OUTSET_PX,
+        )
+    });
+    let letters_at = end(left).zip(end(right)).map(|(l, r)| {
+        let dir = unit((r.0 - l.0, r.1 - l.1)).unwrap_or((1.0, 0.0));
+        (
+            (
+                l.0 - dir.0 * LETTER_OUTSET_PX,
+                l.1 - dir.1 * LETTER_OUTSET_PX,
+            ),
+            (
+                r.0 + dir.0 * LETTER_OUTSET_PX,
+                r.1 + dir.1 * LETTER_OUTSET_PX,
+            ),
         )
     });
     Some(Item {
-        target,
+        target: Target::Source(i),
         depth,
         centre: screen,
         z,
         body,
         shadow,
         stem,
-        mark: mark.map_or_else(Vec::new, |m| proj.clip_polygon(&at_height(m, z))),
-        badge,
+        pieces,
+        outline: lift(&horn.outline),
+        lip: proj.clip_segment([left.0, left.1, z], [right.0, right.1, z]),
+        number_at,
+        letters_at,
+        mark: Vec::new(),
+        name_top: None,
+        badge: None,
+    })
+}
+
+fn listener_item(proj: &Projection, k: usize, m: &ListenerGeom, z: f32) -> Option<Item> {
+    let centre = [m.x, m.y, z];
+    let (screen, depth) = proj.project(centre)?;
+    let (body, shadow, stem) = body_shadow_stem(proj, centre, &ring_outline(m));
+    let mark = proj.clip_polygon(&at_height(&mark_outline(m), z));
+    let lowest = body
+        .iter()
+        .chain(&mark)
+        .map(|p| p.1)
+        .fold(screen.1, f32::max);
+    let labels = geom::listener_labels(screen.0, lowest, LISTENER_NAME_HEIGHT);
+    Some(Item {
+        target: Target::Listener(k),
+        depth,
+        centre: screen,
+        z,
+        body,
+        shadow,
+        stem,
+        pieces: Vec::new(),
+        outline: Vec::new(),
+        lip: None,
+        number_at: None,
+        letters_at: None,
+        mark,
+        name_top: Some(labels.name_top),
+        badge: Some(labels.badge),
     })
 }
 
@@ -159,26 +222,14 @@ pub fn scene_items(
     source_z: &[f32],
     listener_z: &[f32],
 ) -> Vec<Item> {
-    let sources = shapes.iter().enumerate().filter_map(|(i, s)| {
-        let s = (*s)?;
-        build_item(
-            proj,
-            Target::Source(i),
-            [s.x, s.y, source_z[i]],
-            &ellipse_outline(&s),
-            None,
-        )
-    });
-    let listeners = listeners.iter().enumerate().filter_map(|(k, m)| {
-        let m = (*m)?;
-        build_item(
-            proj,
-            Target::Listener(k),
-            [m.x, m.y, listener_z[k]],
-            &hexagon_outline(&m),
-            Some(&mark_outline(&m)),
-        )
-    });
+    let sources = shapes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| source_item(proj, i, &(*s)?, source_z[i]));
+    let listeners = listeners
+        .iter()
+        .enumerate()
+        .filter_map(|(k, m)| listener_item(proj, k, &(*m)?, listener_z[k]));
     let mut items: Vec<Item> = sources.chain(listeners).collect();
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     items
@@ -246,6 +297,14 @@ mod tests {
         Some(ListenerGeom { x, y, yaw_deg: 0.0 })
     }
 
+    fn centroid(points: &[Pt]) -> Pt {
+        let n = points.len() as f32;
+        (
+            points.iter().map(|p| p.0).sum::<f32>() / n,
+            points.iter().map(|p| p.1).sum::<f32>() / n,
+        )
+    }
+
     #[test]
     fn nearer_object_wins_where_two_overlap() {
         // Looking along +y, both sources project to the same pixels.
@@ -261,32 +320,34 @@ mod tests {
     }
 
     #[test]
-    fn badge_wins_over_its_own_body_and_near_bodies_win_over_far_badges() {
-        let proj = Projection::new(camera(0.0, 30.0, 80.0), RECT);
+    fn badge_hangs_below_the_ring_and_is_hit_before_anything_behind_it() {
+        let proj = Projection::new(camera(0.0, 30.0, 40.0), RECT);
         let listeners = [listener(0.0, 0.0)];
         let items = scene_items(&proj, &[], &listeners, &[], &[0.0]);
-        let badge = items[0].badge.unwrap();
-        let inside = ((badge.0 .0 + badge.1 .0) * 0.5, badge.0 .1 + 0.5);
-        // The badge top lies inside the pick radius of the centre; the badge still wins.
-        assert!((inside.1 - items[0].centre.1) < MIN_PICK_PX);
-        assert_eq!(hit_test(&items, inside), Some(Hit3d::Badge(0)));
+        let item = &items[0];
+        let ring_bottom = item.body.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        let (min, max) = item.badge.unwrap();
+        assert!((max.0 - min.0 - 34.0).abs() < 1e-3 && (max.1 - min.1 - 20.0).abs() < 1e-3);
+        assert!(((min.0 + max.0) * 0.5 - item.centre.0).abs() < 1e-3);
+        let name_top = item.name_top.unwrap();
+        assert!(name_top.1 >= ring_bottom + 5.0 - 1e-3);
+        assert!(min.1 >= name_top.1 + LISTENER_NAME_HEIGHT);
+        let badge_centre = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        assert_eq!(hit_test(&items, badge_centre), Some(Hit3d::Badge(0)));
         assert_eq!(
-            hit_test(&items, items[0].centre),
+            hit_test(&items, item.centre),
             Some(Hit3d::Body(Target::Listener(0)))
         );
 
-        let proj = Projection::new(camera(0.0, 30.0, 40.0), RECT);
-        let items = scene_items(&proj, &[], &listeners, &[], &[0.0]);
-        let badge = items[0].badge.unwrap();
-        let badge_centre = (
-            (badge.0 .0 + badge.1 .0) * 0.5,
-            (badge.0 .1 + badge.1 .1) * 0.5,
-        );
-        assert_eq!(hit_test(&items, badge_centre), Some(Hit3d::Badge(0)));
-
         // A source nearer to the camera that covers the badge hides it.
         let (x, y) = proj.ray_plane_z(badge_centre, 0.0).unwrap();
-        let shapes = [source(x, y, 3.0)];
+        let shapes = [Some(Shape {
+            x,
+            y,
+            w: 6.0,
+            d: 6.0,
+            yaw_deg: 0.0,
+        })];
         let items = scene_items(&proj, &shapes, &listeners, &[0.0], &[0.0]);
         assert_eq!(
             hit_test(&items, badge_centre),
@@ -295,16 +356,103 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_pointing_towards_the_camera_pushes_the_labels_down() {
+        let proj = Projection::new(camera(0.0, 60.0, 40.0), RECT);
+        let at = |yaw_deg: f32| {
+            let m = Some(ListenerGeom {
+                x: 0.0,
+                y: 0.0,
+                yaw_deg,
+            });
+            scene_items(&proj, &[], &[m], &[], &[0.0]).remove(0)
+        };
+        // Facing -y points down the screen; facing +y points up and leaves the ring lowest.
+        let down = at(180.0);
+        let up = at(0.0);
+        assert!(down.name_top.unwrap().1 > up.name_top.unwrap().1);
+        let mark_bottom = down.mark.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        assert!((down.name_top.unwrap().1 - (mark_bottom + 5.0)).abs() < 1e-3);
+        assert!(down.badge.unwrap().0 .1 > up.badge.unwrap().0 .1);
+    }
+
+    #[test]
+    fn listener_ring_is_a_closed_circle_around_the_centre() {
+        let proj = Projection::new(camera(0.0, 89.0, 40.0), RECT);
+        let items = scene_items(&proj, &[], &[listener(0.0, 0.0)], &[], &[0.0]);
+        let item = &items[0];
+        assert_eq!(item.body.len(), RING_SEGMENTS);
+        let radii: Vec<f32> = item
+            .body
+            .iter()
+            .map(|p| (p.0 - item.centre.0).hypot(p.1 - item.centre.1))
+            .collect();
+        let expected = LISTENER_RADIUS_3D * proj.pixels_per_metre_at_origin();
+        assert!(radii.iter().all(|r| (r - expected).abs() < 0.05 * expected));
+        assert!(item.pieces.is_empty() && item.outline.is_empty());
+    }
+
+    #[test]
     fn tiny_far_objects_are_pickable_within_the_minimum_radius() {
         let proj = Projection::new(camera(0.0, 30.0, 80.0), RECT);
         let shapes = [source(0.0, 0.0, 0.5)];
         let items = scene_items(&proj, &shapes, &[], &[0.0], &[]);
         let c = items[0].centre;
-        assert!(contains(&items[0].body, c));
+        assert!(contains(&items[0].body, centroid(&items[0].body)));
         let off = (c.0 + 7.0, c.1);
         assert!(!contains(&items[0].body, off));
         assert_eq!(hit_test(&items, off), Some(Hit3d::Body(Target::Source(0))));
         assert_eq!(hit_test(&items, (c.0 + 9.0, c.1)), None);
+    }
+
+    #[test]
+    fn horn_is_hit_through_its_hull_behind_the_mouth_only() {
+        let proj = Projection::new(camera(0.0, 89.0, 40.0), RECT);
+        let shape = Shape {
+            x: 0.0,
+            y: 0.0,
+            w: 4.0,
+            d: 3.0,
+            yaw_deg: 0.0,
+        };
+        let items = scene_items(&proj, &[Some(shape)], &[], &[0.0], &[]);
+        let screen = |x: f32, y: f32| proj.project([x, y, 0.0]).unwrap().0;
+        // Behind the mouth, in the cone but away from the centre.
+        let inside = screen(1.0, 1.0);
+        assert!((inside.1 - items[0].centre.1).abs() > MIN_PICK_PX);
+        assert_eq!(
+            hit_test(&items, inside),
+            Some(Hit3d::Body(Target::Source(0)))
+        );
+        // The hull is narrow at the throat: beside it there is nothing, and neither in front
+        // of the mouth.
+        assert_eq!(hit_test(&items, screen(1.9, 2.9)), None);
+        assert_eq!(hit_test(&items, screen(0.0, -1.5)), None);
+        assert_eq!(items[0].pieces.len(), 5);
+        assert!(items[0].lip.is_some() && !items[0].outline.is_empty());
+    }
+
+    #[test]
+    fn number_and_letters_sit_outside_the_horn_on_screen() {
+        let proj = Projection::new(camera(0.0, 89.0, 40.0), RECT);
+        let shape = Shape {
+            x: 0.0,
+            y: 0.0,
+            w: 4.0,
+            d: 3.0,
+            yaw_deg: 0.0,
+        };
+        let items = scene_items(&proj, &[Some(shape)], &[], &[0.0], &[]);
+        let item = &items[0];
+        let throat = proj.project([0.0, 3.0, 0.0]).unwrap().0;
+        let number = item.number_at.unwrap();
+        // The throat is up the screen; the number is pushed further up by 14 px.
+        assert!((number.0 - throat.0).abs() < 1e-2);
+        assert!((throat.1 - number.1 - NUMBER_OUTSET_PX).abs() < 1e-2);
+        let (l, r) = item.letters_at.unwrap();
+        let left = proj.project([-2.0, 0.0, 0.0]).unwrap().0;
+        let right = proj.project([2.0, 0.0, 0.0]).unwrap().0;
+        assert!((left.0 - l.0 - LETTER_OUTSET_PX).abs() < 1e-2);
+        assert!((r.0 - right.0 - LETTER_OUTSET_PX).abs() < 1e-2);
     }
 
     #[test]
@@ -358,16 +506,8 @@ mod tests {
         // Facing +y is up the screen in a nearly top-down view.
         assert!(tip.1 < items[0].centre.1);
         assert!((tip.0 - items[0].centre.0).abs() < 2.0);
-    }
-
-    #[test]
-    fn hexagon_reach_is_the_circumradius_at_vertices_and_the_apothem_at_edges() {
-        let apothem = LISTENER_HEX_RADIUS * 30f32.to_radians().cos();
-        for deg in [0.0f32, 60.0, -120.0] {
-            assert!((hexagon_radius_towards(deg.to_radians()) - LISTENER_HEX_RADIUS).abs() < 1e-5);
-        }
-        for deg in [30.0f32, 90.0, -150.0] {
-            assert!((hexagon_radius_towards(deg.to_radians()) - apothem).abs() < 1e-5);
-        }
+        let reach = LISTENER_RADIUS_3D + MARK_TIP;
+        let expected = reach * proj.pixels_per_metre_at_origin();
+        assert!(((items[0].centre.1 - tip.1) - expected).abs() < 0.05 * expected);
     }
 }
