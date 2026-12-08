@@ -157,6 +157,10 @@ impl Projection {
         }
     }
 
+    pub fn eye(&self) -> V3 {
+        self.eye
+    }
+
     /// Camera-space coordinates: x right, y up, z depth along the view direction.
     pub fn to_camera(self, p: V3) -> V3 {
         let v = sub(p, self.eye);

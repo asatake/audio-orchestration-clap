@@ -7,11 +7,12 @@ use crate::params::{
 };
 use crate::stage_geom::{self as geom, Pt, Target};
 use crate::stage_view::{
-    apply_height, height_param, paint_badge, paint_body, paint_height_label, pos, pt, scene_slots,
-    set, Drag, Snap, StageView, LISTENER_FILL, MARK_FILL, SOURCE_FILL, YAW_STEP_DEG,
+    apply_height, height_param, paint_badge, paint_height_label, paint_horn, paint_letter,
+    paint_listener_name, paint_listener_solid, paint_number_badge, pos, pt, scene_slots, set, Drag,
+    Snap, StageView, YAW_STEP_DEG,
 };
 use crate::view3d_geom::{self as scene, Hit3d, Item};
-use egui::{epaint::PathStroke, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Sense};
+use egui::{epaint::PathStroke, Color32, CursorIcon, PointerButton, Pos2, Sense};
 use egui::{Rect, Stroke, Ui};
 use nice_plug::prelude::*;
 
@@ -25,14 +26,14 @@ const LABEL_FONT_RANGE: (f32, f32) = (9.0, 14.0);
 fn xy_ranges(target: Target) -> ((f32, f32), (f32, f32)) {
     match target {
         Target::Source(_) => (SOURCE_X_RANGE, SOURCE_Y_RANGE),
-        Target::Me(_) => (LISTENER_X_RANGE, LISTENER_Y_RANGE),
+        Target::Listener(_) => (LISTENER_X_RANGE, LISTENER_Y_RANGE),
     }
 }
 
 fn xy_params(params: &StageParams, target: Target) -> [&FloatParam; 2] {
     match target {
         Target::Source(i) => [&params.sources[i].x, &params.sources[i].y],
-        Target::Me(k) => [&params.listeners[k].x, &params.listeners[k].y],
+        Target::Listener(k) => [&params.listeners[k].x, &params.listeners[k].y],
     }
 }
 
@@ -119,10 +120,10 @@ impl StageView {
         let rect = response.rect;
         self.cancel_drag_from_other_view(setter, params, ViewMode::ThreeD);
 
-        let (shapes, mes) = scene_slots(params);
+        let (shapes, listeners) = scene_slots(params);
         let source_z: Vec<f32> = params.sources.iter().map(|s| s.z.value()).collect();
-        let me_z: Vec<f32> = params.listeners.iter().map(|l| l.z.value()).collect();
-        self.drop_disabled_selection(&shapes, &mes);
+        let listener_z: Vec<f32> = params.listeners.iter().map(|l| l.z.value()).collect();
+        self.drop_disabled_selection(&shapes, &listeners);
 
         // The button state is checked directly: the pointer may be released outside the canvas
         // or the window, where the response would not report the end of the drag.
@@ -140,7 +141,7 @@ impl StageView {
         }
 
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &mes, &source_z, &me_z);
+        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
 
         let started_by = [PointerButton::Primary, PointerButton::Secondary]
             .into_iter()
@@ -175,7 +176,7 @@ impl StageView {
                 match scene::hit_test(&items, p) {
                     Some(Hit3d::Badge(k)) if button == PointerButton::Primary => {
                         toggle_binaural(setter, params, k);
-                        self.selected = Some(Target::Me(k));
+                        self.selected = Some(Target::Listener(k));
                     }
                     Some(hit) => self.selected = Some(hit.target()),
                     None => self.selected = None,
@@ -193,7 +194,7 @@ impl StageView {
 
         // Orbit, zoom and reset moved the camera: paint and hover-test the new frame.
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &mes, &source_z, &me_z);
+        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
 
         let hover = response
             .hover_pos()
@@ -220,11 +221,24 @@ impl StageView {
             &proj,
             &items,
             params,
-            self.selected,
-            height_target,
-            hover.map(Hit3d::target),
+            &SceneState {
+                selected: self.selected,
+                height_target,
+                hovered: hover.map(Hit3d::target),
+                background: ui.visuals().panel_fill,
+            },
         );
     }
+}
+
+/// Interaction state and canvas colour of the current frame.
+#[derive(Clone, Copy)]
+struct SceneState {
+    selected: Option<Target>,
+    height_target: Option<Target>,
+    hovered: Option<Target>,
+    /// Canvas colour, used to hide the grid behind rings and number badges.
+    background: Color32,
 }
 
 fn paint_scene(
@@ -232,10 +246,14 @@ fn paint_scene(
     proj: &Projection,
     items: &[Item],
     params: &StageParams,
-    selected: Option<Target>,
-    height_target: Option<Target>,
-    hovered: Option<Target>,
+    state: &SceneState,
 ) {
+    let SceneState {
+        selected,
+        height_target,
+        hovered,
+        background,
+    } = *state;
     paint_grid(painter, proj, params);
 
     let shadow_fill = Color32::from_black_alpha(70);
@@ -252,64 +270,91 @@ fn paint_scene(
         if let Some((a, b)) = item.stem {
             painter.line_segment([pos(a), pos(b)], stem);
         }
+        if item.body.len() < 3 {
+            continue;
+        }
         let is_selected = selected == Some(item.target);
-        let body: Vec<Pos2> = item.body.iter().copied().map(pos).collect();
-        let fill = match item.target {
-            Target::Source(_) => SOURCE_FILL,
-            Target::Me(_) => LISTENER_FILL,
-        };
-        if body.len() >= 3 {
-            let bottom = body.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-            paint_body(painter, body, fill, is_selected, item.z < 0.0);
-            let font = label_font_size(proj, item.depth);
-            let label_bottom = paint_labels(painter, params, item, bottom, font);
-            if height_target == Some(item.target) || (hovered == Some(item.target) && item.z != 0.0)
-            {
-                paint_height_label(
-                    painter,
-                    Pos2::new(item.centre.0, label_bottom + 3.0),
-                    item.z,
-                );
+        let font = label_font_size(proj, item.depth);
+        let label_bottom = match item.target {
+            Target::Source(i) => paint_source(painter, item, i, font, background, is_selected),
+            Target::Listener(k) => {
+                // The badge is laid out for the fixed name line height, so the name must not grow.
+                let font = font.min(geom::LISTENER_NAME_FONT);
+                paint_listener(painter, params, item, k, font, background, is_selected)
             }
+        };
+        if height_target == Some(item.target) || (hovered == Some(item.target) && item.z != 0.0) {
+            paint_height_label(
+                painter,
+                Pos2::new(item.centre.0, label_bottom + 3.0),
+                item.z,
+            );
         }
     }
 }
 
-/// Bodies are world-sized but text is in pixels, so the number shrinks with distance to stay
-/// inside the disc; the floor keeps it readable at the far end of the zoom range.
+/// Bodies are world-sized but text is in pixels, so labels shrink with distance; the floor
+/// keeps them readable at the far end of the zoom range.
 fn label_font_size(proj: &Projection, depth: f32) -> f32 {
     (LABEL_METRES / proj.metres_per_pixel(depth)).clamp(LABEL_FONT_RANGE.0, LABEL_FONT_RANGE.1)
 }
 
-/// Paints the text, facing mark and badge of an item; returns the lowest screen y it occupies.
-fn paint_labels(
+fn screen_points(points: &[Pt]) -> Vec<Pos2> {
+    points.iter().copied().map(pos).collect()
+}
+
+/// Paints a horn with its letters and number badge; returns the lowest screen y it occupies.
+fn paint_source(
+    painter: &egui::Painter,
+    item: &Item,
+    index: usize,
+    font: f32,
+    background: Color32,
+    selected: bool,
+) -> f32 {
+    paint_horn(
+        painter,
+        &item.faces,
+        &screen_points(&item.mouth),
+        &screen_points(&item.body),
+        selected,
+        item.z < 0.0,
+    );
+    if let Some((l, r)) = item.letters_at {
+        paint_letter(painter, pos(l), "L");
+        paint_letter(painter, pos(r), "R");
+    }
+    let body_bottom = item.body.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+    match item.number_at {
+        Some(at) => {
+            let badge = paint_number_badge(painter, pos(at), index + 1, font, background, selected);
+            body_bottom.max(badge.bottom())
+        }
+        None => body_bottom,
+    }
+}
+
+/// Paints a Listener's solid, name and badge; returns the lowest screen y it occupies.
+fn paint_listener(
     painter: &egui::Painter,
     params: &StageParams,
     item: &Item,
-    body_bottom: f32,
+    k: usize,
     font: f32,
+    background: Color32,
+    selected: bool,
 ) -> f32 {
-    let centre = pos(item.centre);
-    let text = match item.target {
-        Target::Source(i) => format!("{}", i + 1),
-        Target::Me(k) => format!("ME {}", k + 1),
-    };
-    painter.text(
-        centre,
-        Align2::CENTER_CENTER,
-        text,
-        FontId::proportional(font),
-        Color32::BLACK,
+    paint_listener_solid(
+        painter,
+        &item.faces,
+        screen_points(&item.hole),
+        background,
+        &screen_points(&item.body),
+        selected,
+        item.z < 0.0,
     );
-    let Target::Me(k) = item.target else {
-        return body_bottom;
-    };
-    if item.mark.len() >= 3 {
-        painter.add(egui::Shape::convex_polygon(
-            item.mark.iter().copied().map(pos).collect(),
-            MARK_FILL,
-            PathStroke::new(1.0, Color32::BLACK),
-        ));
+    if let Some(top) = item.name_top {
+        paint_listener_name(painter, pos(top), k, font);
     }
     match item.badge {
         Some((min, max)) => {
@@ -317,7 +362,7 @@ fn paint_labels(
             paint_badge(painter, badge, params.listeners[k].binaural.value());
             badge.bottom()
         }
-        None => body_bottom,
+        None => item.body.iter().map(|p| p.1).fold(f32::MIN, f32::max),
     }
 }
 

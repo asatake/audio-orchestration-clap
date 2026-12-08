@@ -2,11 +2,12 @@
 //! parameter gestures and paints the result.
 
 use crate::camera::Camera;
+use crate::horn_mesh::{self, FaceKind, PaintFace};
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
     SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
 };
-use crate::stage_geom::{self as geom, Handle, Hit, MeGeom, Pt, Shape, Target, Transform};
+use crate::stage_geom::{self as geom, Handle, Hit, ListenerGeom, Pt, Shape, Target, Transform};
 use egui::{
     epaint::PathStroke, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense,
     Stroke, Ui, Vec2,
@@ -14,13 +15,29 @@ use egui::{
 use nice_plug::prelude::*;
 use std::f32::consts::TAU;
 
-pub(crate) const SOURCE_FILL: Color32 = Color32::from_rgb(0xff, 0xff, 0x99);
-pub(crate) const LISTENER_FILL: Color32 = Color32::from_rgb(0x99, 0xcc, 0xff);
 pub(crate) const SELECTION: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
-pub(crate) const MARK_FILL: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x6e);
-pub(crate) const BADGE_STEREO: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xd8);
-pub(crate) const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xff, 0xa0, 0x30);
-pub(crate) const LABEL_GREY: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
+/// Base colours of the horn before shading, and the fixed colours of its inner surfaces.
+const HORN_OUTER: Color32 = Color32::from_rgb(0xf2, 0xb8, 0x4a);
+const HORN_THROAT: Color32 = Color32::from_rgb(0xa8, 0x70, 0x1e);
+const HORN_CAP: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x18);
+const HORN_INNER_CONE: Color32 = Color32::from_rgb(0x5a, 0x3a, 0x10);
+const HORN_INNER_THROAT: Color32 = Color32::from_rgb(0x3e, 0x28, 0x08);
+const HORN_LIP: Color32 = Color32::from_rgb(0xfd, 0xe9, 0xb0);
+const HORN_LETTER: Color32 = Color32::from_rgb(0xf3, 0xd7, 0x9a);
+const HORN_NUMBER: Color32 = Color32::from_rgb(0xf6, 0xc7, 0x5a);
+const HORN_NUMBER_STROKE: Color32 = Color32::from_rgb(0xe0, 0xa4, 0x3a);
+const LISTENER_RING: Color32 = Color32::from_rgb(0x5a, 0xd8, 0xf0);
+const LISTENER_MARK: Color32 = Color32::from_rgb(0x3f, 0xb8, 0xd0);
+const LISTENER_INNER: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x55);
+const LISTENER_NAME: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe0);
+const BADGE_STEREO: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x45);
+const BADGE_STEREO_TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+const BADGE_BINAURAL: Color32 = Color32::from_rgb(0xe0, 0x7a, 0x24);
+/// Pixels from the mouth ends to the L / R letters, and from the throat to the number badge.
+const LETTER_OUTSET: f32 = 9.0;
+const LETTER_FRONT_OFFSET: f32 = 3.0;
+pub(crate) const NUMBER_OUTSET: f32 = 14.0;
+const RING_SEGMENTS: usize = 48;
 const HANDLE_SIZE: f32 = 4.0;
 pub(crate) const YAW_STEP_DEG: f32 = 15.0;
 
@@ -96,16 +113,16 @@ pub(crate) fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
     })
 }
 
-pub(crate) fn listener_geom(params: &StageParams, i: usize) -> Option<MeGeom> {
+pub(crate) fn listener_geom(params: &StageParams, i: usize) -> Option<ListenerGeom> {
     let l = &params.listeners[i];
-    l.on.value().then(|| MeGeom {
+    l.on.value().then(|| ListenerGeom {
         x: l.x.value(),
         y: l.y.value(),
         yaw_deg: l.yaw.value(),
     })
 }
 
-pub(crate) fn scene_slots(params: &StageParams) -> (Vec<Option<Shape>>, Vec<Option<MeGeom>>) {
+pub(crate) fn scene_slots(params: &StageParams) -> (Vec<Option<Shape>>, Vec<Option<ListenerGeom>>) {
     (
         (0..params.sources.len())
             .map(|i| source_shape(params, i))
@@ -123,14 +140,14 @@ pub(crate) fn set(setter: &ParamSetter, param: &FloatParam, value: f32) {
 pub(crate) fn height_param(params: &StageParams, target: Target) -> &FloatParam {
     match target {
         Target::Source(i) => &params.sources[i].z,
-        Target::Me(k) => &params.listeners[k].z,
+        Target::Listener(k) => &params.listeners[k].z,
     }
 }
 
 pub(crate) fn height_range(target: Target) -> (f32, f32) {
     match target {
         Target::Source(_) => SOURCE_Z_RANGE,
-        Target::Me(_) => LISTENER_Z_RANGE,
+        Target::Listener(_) => LISTENER_Z_RANGE,
     }
 }
 
@@ -151,7 +168,7 @@ fn drag_params(params: &StageParams, drag: Drag) -> Vec<&FloatParam> {
         Drag::Height { target, .. } => vec![height_param(params, target)],
         Drag::Plane { target, .. } => match target {
             Target::Source(i) => vec![&params.sources[i].x, &params.sources[i].y],
-            Target::Me(k) => vec![&params.listeners[k].x, &params.listeners[k].y],
+            Target::Listener(k) => vec![&params.listeners[k].x, &params.listeners[k].y],
         },
         Drag::Orbit { .. } => Vec::new(),
     }
@@ -215,7 +232,7 @@ fn apply_drag(
             set(
                 setter,
                 &s.yaw,
-                geom::yaw_from_pointer(centre, pointer, snap.step),
+                geom::mouth_yaw_from_pointer(centre, pointer, snap.step),
             );
         }
         Drag::Listener { index, grab } => {
@@ -286,7 +303,7 @@ fn start_drag(
     match hit {
         Hit::SourceHandle(index, handle) => Some(Drag::Handle { index, handle }),
         Hit::SourceRotate(index) => Some(Drag::SourceYaw { index }),
-        Hit::MeRotate(index) => Some(Drag::ListenerYaw { index }),
+        Hit::ListenerRotate(index) => Some(Drag::ListenerYaw { index }),
         Hit::Source(index) => {
             let s = &params.sources[index];
             Some(Drag::Source {
@@ -294,14 +311,14 @@ fn start_drag(
                 grab: (world.0 - s.x.value(), world.1 - s.y.value()),
             })
         }
-        Hit::Me(index) => {
+        Hit::Listener(index) => {
             let l = &params.listeners[index];
             Some(Drag::Listener {
                 index,
                 grab: (world.0 - l.x.value(), world.1 - l.y.value()),
             })
         }
-        Hit::MeBadge(_) => None,
+        Hit::ListenerBadge(_) => None,
     }
 }
 
@@ -338,11 +355,11 @@ impl StageView {
     pub(crate) fn drop_disabled_selection(
         &mut self,
         shapes: &[Option<Shape>],
-        mes: &[Option<MeGeom>],
+        listeners: &[Option<ListenerGeom>],
     ) {
         let enabled = match self.selected {
             Some(Target::Source(i)) => shapes[i].is_some(),
-            Some(Target::Me(k)) => mes[k].is_some(),
+            Some(Target::Listener(k)) => listeners[k].is_some(),
             None => true,
         };
         if !enabled {
@@ -383,7 +400,7 @@ impl StageView {
     }
 
     /// Enables the lowest disabled source and places it near (0, 4), clear of other sources and
-    /// enabled MEs.
+    /// enabled Listeners.
     pub fn add_source(&mut self, setter: &ParamSetter, params: &StageParams) {
         let Some(i) = (0..params.sources.len()).find(|&i| !params.sources[i].on.value()) else {
             return;
@@ -425,8 +442,8 @@ impl StageView {
         let tf = Transform::fit((rect.left(), rect.top(), rect.width(), rect.height()));
         self.cancel_drag_from_other_view(setter, params, ViewMode::Top);
 
-        let (shapes, mes) = scene_slots(params);
-        self.drop_disabled_selection(&shapes, &mes);
+        let (shapes, listeners) = scene_slots(params);
+        self.drop_disabled_selection(&shapes, &listeners);
 
         // The button state is checked directly: the pointer may be released outside the canvas
         // or the window, where the response would not report the end of the drag.
@@ -442,7 +459,7 @@ impl StageView {
         if let (Some(button), None) = (started_by, self.drag) {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some(origin) = origin.map(pt) {
-                if let Some(hit) = geom::hit_test(&tf, &shapes, &mes, self.selected, origin) {
+                if let Some(hit) = geom::hit_test(&tf, &shapes, &listeners, self.selected, origin) {
                     self.selected = Some(hit.target());
                     if let Some(drag) = start_drag(hit, origin, &tf, params, button) {
                         self.begin_gesture(setter, params, drag, button, ViewMode::Top);
@@ -466,13 +483,13 @@ impl StageView {
             .find(|&b| response.clicked_by(b));
         if let Some(button) = clicked {
             if let Some(p) = response.interact_pointer_pos().map(pt) {
-                match geom::hit_test(&tf, &shapes, &mes, self.selected, p) {
-                    Some(Hit::MeBadge(k)) if button == PointerButton::Primary => {
+                match geom::hit_test(&tf, &shapes, &listeners, self.selected, p) {
+                    Some(Hit::ListenerBadge(k)) if button == PointerButton::Primary => {
                         let b = &params.listeners[k].binaural;
                         setter.begin_set_parameter(b);
                         setter.set_parameter(b, !b.value());
                         setter.end_set_parameter(b);
-                        self.selected = Some(Target::Me(k));
+                        self.selected = Some(Target::Listener(k));
                     }
                     hit => self.selected = hit.map(Hit::target),
                 }
@@ -485,8 +502,8 @@ impl StageView {
             .filter(|_| self.drag.is_none())
             .map(|p| {
                 (
-                    geom::hit_test(&tf, &shapes, &mes, self.selected, p),
-                    geom::hovered(&tf, &shapes, &mes, p),
+                    geom::hit_test(&tf, &shapes, &listeners, self.selected, p),
+                    geom::hovered(&tf, &shapes, &listeners, p),
                 )
             });
         let cursor = match (self.drag, hover) {
@@ -499,7 +516,7 @@ impl StageView {
                 Hit::SourceHandle(i, h) => {
                     shapes[i].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, h))
                 }
-                Hit::MeBadge(_) => CursorIcon::PointingHand,
+                Hit::ListenerBadge(_) => CursorIcon::PointingHand,
                 _ => CursorIcon::Grab,
             },
             _ => CursorIcon::Default,
@@ -518,7 +535,7 @@ impl StageView {
                 Drag::Handle { index, .. } | Drag::Source { index, .. } | Drag::SourceYaw { index },
             ) => Some(Target::Source(index)),
             Some(Drag::Listener { index, .. } | Drag::ListenerYaw { index }) => {
-                Some(Target::Me(index))
+                Some(Target::Listener(index))
             }
             _ => hovered,
         };
@@ -526,12 +543,13 @@ impl StageView {
             tf: &tf,
             params,
             shapes: &shapes,
-            mes: &mes,
+            listeners: &listeners,
             selected: self.selected,
             live,
             height_target,
             hovered,
             rect,
+            background: ui.visuals().panel_fill,
         };
         paint(&painter, &ctx);
     }
@@ -541,13 +559,15 @@ struct PaintCtx<'a> {
     tf: &'a Transform,
     params: &'a StageParams,
     shapes: &'a [Option<Shape>],
-    mes: &'a [Option<MeGeom>],
+    listeners: &'a [Option<ListenerGeom>],
     selected: Option<Target>,
     /// Object whose handles are drawn besides the selected one.
     live: Option<Target>,
     height_target: Option<Target>,
     hovered: Option<Target>,
     rect: Rect,
+    /// Canvas colour, used to hide the grid behind rings and number badges.
+    background: Color32,
 }
 
 impl PaintCtx<'_> {
@@ -556,54 +576,123 @@ impl PaintCtx<'_> {
     }
 }
 
-fn source_outline(tf: &Transform, shape: &Shape) -> Vec<Pos2> {
-    const SEGMENTS: usize = 48;
-    let c = tf.to_screen((shape.x, shape.y));
-    let (uw, ud) = geom::screen_axes(shape.yaw_deg);
-    let rx = tf.length(shape.w) * 0.5;
-    let ry = tf.length(shape.d) * 0.5;
-    (0..SEGMENTS)
-        .map(|i| {
-            let t = TAU * i as f32 / SEGMENTS as f32;
-            let (a, b) = (rx * t.cos(), ry * t.sin());
-            Pos2::new(c.0 + uw.0 * a + ud.0 * b, c.1 + uw.1 * a + ud.1 * b)
-        })
-        .collect()
-}
-
 fn translated(points: &[Pos2], by: Pt) -> Vec<Pos2> {
     points.iter().map(|p| *p + Vec2::new(by.0, by.1)).collect()
 }
 
-pub(crate) fn paint_body(
+/// Strokes a closed outline, dashed for objects below the ground plane.
+fn paint_outline(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashed: bool) {
+    if points.len() < 2 {
+        return;
+    }
+    if dashed {
+        let mut closed = points.to_vec();
+        closed.push(points[0]);
+        painter.extend(egui::Shape::dashed_line(&closed, stroke, 5.0, 3.0));
+    } else {
+        painter.add(egui::Shape::closed_line(points.to_vec(), stroke));
+    }
+}
+
+fn shaded(color: Color32, shade: f32) -> Color32 {
+    let scale = |c: u8| (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
+}
+
+/// Colour of a face; `selected` turns a Listener's ring orange, the prism keeps its cyan.
+fn face_color(face: &PaintFace, selected: bool) -> Color32 {
+    match (face.inside, face.kind) {
+        (true, FaceKind::Outer) => HORN_INNER_CONE,
+        (true, FaceKind::Throat | FaceKind::Cap) => HORN_INNER_THROAT,
+        (true, FaceKind::Ring | FaceKind::Mark) => LISTENER_INNER,
+        (false, FaceKind::Outer) => shaded(HORN_OUTER, face.shade),
+        (false, FaceKind::Throat) => shaded(HORN_THROAT, face.shade),
+        (false, FaceKind::Cap) => shaded(HORN_CAP, face.shade),
+        (false, FaceKind::Ring) => {
+            shaded(if selected { SELECTION } else { LISTENER_RING }, face.shade)
+        }
+        (false, FaceKind::Mark) => shaded(LISTENER_MARK, face.shade),
+    }
+}
+
+/// All faces as one mesh. One mesh because adjacent anti-aliased polygons would leave hairline
+/// seams between faces; a silhouette stroke then smooths the mesh's aliased edge.
+fn paint_faces(painter: &egui::Painter, faces: &[PaintFace], selected: bool) {
+    let mut mesh = egui::epaint::Mesh::default();
+    for face in faces {
+        let color = face_color(face, selected);
+        let first = mesh.vertices.len() as u32;
+        for &p in &face.points {
+            mesh.colored_vertex(pos(p), color);
+        }
+        for i in 1..face.points.len() as u32 - 1 {
+            mesh.add_triangle(first, first + i, first + i + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_silhouette(painter: &egui::Painter, silhouette: &[Pos2], dashed: bool) {
+    paint_outline(
+        painter,
+        silhouette,
+        Stroke::new(1.0, Color32::from_black_alpha(110)),
+        dashed,
+    );
+}
+
+/// Paints a shaded horn: the faces, the rim of the mouth, and the silhouette.
+pub(crate) fn paint_horn(
     painter: &egui::Painter,
-    points: Vec<Pos2>,
-    fill: Color32,
+    faces: &[PaintFace],
+    mouth: &[Pos2],
+    silhouette: &[Pos2],
     selected: bool,
     dashed: bool,
 ) {
-    let (width, color) = if selected {
-        (2.5, SELECTION)
-    } else {
-        (1.0, Color32::BLACK)
-    };
-    if dashed {
-        let mut closed = points.clone();
-        closed.push(points[0]);
-        painter.add(egui::Shape::convex_polygon(points, fill, PathStroke::NONE));
-        painter.extend(egui::Shape::dashed_line(
-            &closed,
-            Stroke::new(width, color),
-            5.0,
-            3.0,
-        ));
-    } else {
-        painter.add(egui::Shape::convex_polygon(
-            points,
-            fill,
-            PathStroke::new(width, color),
+    paint_faces(painter, faces, selected);
+    if mouth.len() >= 2 {
+        painter.add(egui::Shape::closed_line(
+            mouth.to_vec(),
+            Stroke::new(2.0, HORN_LIP),
         ));
     }
+    paint_silhouette(painter, silhouette, dashed);
+    if selected {
+        paint_outline(painter, silhouette, Stroke::new(2.5, SELECTION), dashed);
+    }
+}
+
+/// Boxed source number centred on `anchor`; returns its rectangle.
+pub(crate) fn paint_number_badge(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    number: usize,
+    font: f32,
+    background: Color32,
+    selected: bool,
+) -> Rect {
+    let text_color = if selected { SELECTION } else { HORN_NUMBER };
+    let galley = painter.layout_no_wrap(number.to_string(), FontId::proportional(font), text_color);
+    let rect = Rect::from_center_size(anchor, galley.size() + Vec2::new(8.0, 2.0));
+    let stroke = if selected {
+        Stroke::new(1.5, SELECTION)
+    } else {
+        Stroke::new(1.0, HORN_NUMBER_STROKE)
+    };
+    painter.rect(rect, 4.0, background, stroke, egui::StrokeKind::Inside);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    rect
+}
+
+pub(crate) fn paint_letter(painter: &egui::Painter, at: Pos2, label: &str) {
+    painter.text(
+        at,
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.0),
+        HORN_LETTER,
+    );
 }
 
 fn paint_handle_square(painter: &egui::Painter, c: Pos2) {
@@ -629,24 +718,51 @@ fn paint_rotate_circle(painter: &egui::Painter, c: Pos2) {
     );
 }
 
-pub(crate) fn paint_badge(painter: &egui::Painter, badge: Rect, binaural: bool) {
-    painter.rect(
-        badge,
-        2.0,
-        if binaural {
-            BADGE_BINAURAL
-        } else {
-            BADGE_STEREO
-        },
-        Stroke::new(1.0, Color32::BLACK),
-        egui::StrokeKind::Inside,
+/// Paints a Listener's solid. The disc inside the ring, `hole` in screen space, is painted in
+/// the canvas colour first so that the grid does not show through the torus's hole.
+pub(crate) fn paint_listener_solid(
+    painter: &egui::Painter,
+    faces: &[PaintFace],
+    hole: Vec<Pos2>,
+    background: Color32,
+    silhouette: &[Pos2],
+    selected: bool,
+    dashed: bool,
+) {
+    if hole.len() >= 3 {
+        painter.add(egui::Shape::convex_polygon(
+            hole,
+            background,
+            PathStroke::NONE,
+        ));
+    }
+    paint_faces(painter, faces, selected);
+    paint_silhouette(painter, silhouette, dashed);
+}
+
+pub(crate) fn paint_listener_name(painter: &egui::Painter, top: Pos2, k: usize, font: f32) {
+    painter.text(
+        top,
+        Align2::CENTER_TOP,
+        format!("Listener {}", k + 1),
+        FontId::proportional(font),
+        LISTENER_NAME,
     );
+}
+
+pub(crate) fn paint_badge(painter: &egui::Painter, badge: Rect, binaural: bool) {
+    let (fill, text) = if binaural {
+        (BADGE_BINAURAL, Color32::WHITE)
+    } else {
+        (BADGE_STEREO, BADGE_STEREO_TEXT)
+    };
+    painter.rect(badge, 5.0, fill, Stroke::NONE, egui::StrokeKind::Inside);
     painter.text(
         badge.center(),
         Align2::CENTER_CENTER,
         if binaural { "BI" } else { "ST" },
-        FontId::proportional(11.0),
-        Color32::BLACK,
+        FontId::proportional(12.0),
+        text,
     );
 }
 
@@ -660,6 +776,40 @@ pub(crate) fn paint_height_label(painter: &egui::Painter, top: Pos2, z: f32) {
     );
 }
 
+fn circle_points(centre: Pos2, radius: f32) -> Vec<Pos2> {
+    (0..RING_SEGMENTS)
+        .map(|i| {
+            let t = TAU * i as f32 / RING_SEGMENTS as f32;
+            centre + Vec2::new(radius * t.cos(), radius * t.sin())
+        })
+        .collect()
+}
+
+/// A source's horn seen from above, mapped to screen pixels.
+struct SourceScreen {
+    faces: Vec<PaintFace>,
+    mouth: Vec<Pos2>,
+    hull: Vec<Pos2>,
+    outline: Vec<Pos2>,
+}
+
+fn source_screen(tf: &Transform, shape: &Shape, z: f32) -> SourceScreen {
+    let horn = geom::horn(shape);
+    let mesh = horn_mesh::horn_mesh(shape, z);
+    let map = |p: &Pt| pos(tf.to_screen(*p));
+    SourceScreen {
+        faces: horn_mesh::render(&mesh, &horn_mesh::Top(*tf)),
+        mouth: mesh
+            .mouth_ring
+            .iter()
+            .map(|p| pos(tf.to_screen((p[0], p[1]))))
+            .collect(),
+        hull: horn.hull.iter().map(map).collect(),
+        // The outline follows the flare, which the convex hull would cut across.
+        outline: horn.outline.iter().map(map).collect(),
+    }
+}
+
 fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
     let tf = ctx.tf;
     let params = ctx.params;
@@ -667,14 +817,18 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
 
     let shadow_fill = Color32::from_black_alpha(70);
     let shadow_line = Stroke::new(1.0, Color32::from_black_alpha(110));
-    let source_outlines: Vec<Option<Vec<Pos2>>> = ctx
+    let screens: Vec<Option<SourceScreen>> = ctx
         .shapes
         .iter()
-        .map(|s| s.as_ref().map(|s| source_outline(tf, s)))
+        .enumerate()
+        .map(|(i, s)| {
+            s.as_ref()
+                .map(|s| source_screen(tf, s, params.sources[i].z.value()))
+        })
         .collect();
 
     for (i, shape) in ctx.shapes.iter().enumerate() {
-        let (Some(shape), Some(points)) = (shape, &source_outlines[i]) else {
+        let (Some(shape), Some(screen)) = (shape, &screens[i]) else {
             continue;
         };
         let z = params.sources[i].z.value();
@@ -682,58 +836,71 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
             let off = geom::shadow_offset(tf, z);
             let c = pos(tf.to_screen((shape.x, shape.y)));
             painter.add(egui::Shape::convex_polygon(
-                translated(points, off),
+                translated(&screen.hull, off),
                 shadow_fill,
                 PathStroke::NONE,
             ));
             painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
         }
     }
-    for (k, m) in ctx.mes.iter().enumerate() {
+    for (k, m) in ctx.listeners.iter().enumerate() {
         let Some(m) = m else { continue };
         let z = params.listeners[k].z.value();
         if z != 0.0 {
             let off = geom::shadow_offset(tf, z);
             let c = pos(tf.to_screen((m.x, m.y)));
-            painter.add(egui::Shape::convex_polygon(
-                hexagon_points(c + Vec2::new(off.0, off.1)),
+            painter.circle_filled(
+                c + Vec2::new(off.0, off.1),
+                geom::LISTENER_RING_RADIUS,
                 shadow_fill,
-                PathStroke::NONE,
-            ));
+            );
             painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
         }
     }
 
     for (i, shape) in ctx.shapes.iter().enumerate() {
-        let (Some(shape), Some(points)) = (shape, &source_outlines[i]) else {
+        let (Some(shape), Some(screen)) = (shape, &screens[i]) else {
             continue;
         };
         let z = params.sources[i].z.value();
         let selected = ctx.selected == Some(Target::Source(i));
-        paint_body(painter, points.clone(), SOURCE_FILL, selected, z < 0.0);
-        let center = pos(tf.to_screen((shape.x, shape.y)));
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            format!("{}", i + 1),
-            FontId::proportional(14.0),
-            Color32::BLACK,
+        let centre = pos(tf.to_screen((shape.x, shape.y)));
+        let end = |sign: f32| pos(tf.to_screen(geom::mouth_end(shape, sign)));
+        let (left, right) = (end(-1.0), end(1.0));
+        paint_horn(
+            painter,
+            &screen.faces,
+            &screen.mouth,
+            &screen.outline,
+            selected,
+            z < 0.0,
         );
-        let (uw, _) = geom::screen_axes(shape.yaw_deg);
-        // A minimum distance keeps the labels off the number when the ellipse is small.
-        let along = (tf.length(shape.w) * 0.5 * 0.7).max(9.0);
-        for (label, sign) in [("L", -1.0), ("R", 1.0)] {
-            painter.text(
-                center + Vec2::new(uw.0, uw.1) * (sign * along),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(10.0),
-                LABEL_GREY,
+        let (uw, ud) = geom::screen_axes(shape.yaw_deg);
+        // Just outside the mouth ends, nudged towards the front so they clear the lip.
+        for (label, end, sign) in [("L", left, -1.0), ("R", right, 1.0)] {
+            let shift = Vec2::new(
+                uw.0 * sign * LETTER_OUTSET - ud.0 * LETTER_FRONT_OFFSET,
+                uw.1 * sign * LETTER_OUTSET - ud.1 * LETTER_FRONT_OFFSET,
             );
+            paint_letter(painter, end + shift, label);
         }
+        let throat = pos(tf.to_screen(geom::throat_end(shape)));
+        let number = paint_number_badge(
+            painter,
+            throat + Vec2::new(ud.0, ud.1) * NUMBER_OUTSET,
+            i + 1,
+            13.0,
+            ctx.background,
+            selected,
+        );
         if ctx.shows_height(Target::Source(i), z) {
-            let bottom = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-            paint_height_label(painter, Pos2::new(center.x, bottom + 3.0), z);
+            let body_bottom = screen.hull.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            let (x, bottom) = if number.bottom() > body_bottom {
+                (number.center().x, number.bottom())
+            } else {
+                (centre.x, body_bottom)
+            };
+            paint_height_label(painter, Pos2::new(x, bottom + 3.0), z);
         }
     }
 
@@ -751,47 +918,49 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         for handle in Handle::ALL {
             paint_handle_square(painter, pos(geom::handle_pos(tf, &shape, handle)));
         }
-        let top = pos(geom::handle_pos(tf, &shape, Handle::Top));
+        let mouth_centre = pos(tf.to_screen((shape.x, shape.y)));
         let rotate = pos(geom::rotate_handle_pos(tf, &shape));
-        painter.line_segment([top, rotate], Stroke::new(1.0, Color32::BLACK));
+        painter.line_segment([mouth_centre, rotate], Stroke::new(1.0, Color32::BLACK));
         paint_rotate_circle(painter, rotate);
     }
 
-    for (k, m) in ctx.mes.iter().enumerate() {
+    for (k, m) in ctx.listeners.iter().enumerate() {
         let Some(m) = m else { continue };
-        let target = Target::Me(k);
+        let target = Target::Listener(k);
         let z = params.listeners[k].z.value();
-        let centre_world = (m.x, m.y);
-        let center = pos(tf.to_screen(centre_world));
+        let centre = tf.to_screen((m.x, m.y));
         let selected = ctx.selected == Some(target);
-        paint_body(
+        let dims = horn_mesh::ListenerDims::top_view(1.0 / tf.length(1.0));
+        let faces = horn_mesh::render(
+            &horn_mesh::listener_mesh((m.x, m.y), z, m.yaw_deg, &dims),
+            &horn_mesh::Top(*tf),
+        );
+        let all: Vec<Pt> = faces
+            .iter()
+            .flat_map(|f| f.points.iter().copied())
+            .collect();
+        let silhouette: Vec<Pos2> = horn_mesh::silhouette(&all).into_iter().map(pos).collect();
+        paint_listener_solid(
             painter,
-            hexagon_points(center),
-            LISTENER_FILL,
+            &faces,
+            circle_points(
+                pos(centre),
+                geom::LISTENER_RING_RADIUS - tf.length(dims.tube),
+            ),
+            ctx.background,
+            &silhouette,
             selected,
             z < 0.0,
         );
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            format!("ME {}", k + 1),
-            FontId::proportional(14.0),
-            Color32::BLACK,
-        );
-        let mark = geom::me_mark_points(tf, centre_world, m.yaw_deg).map(pos);
-        painter.add(egui::Shape::convex_polygon(
-            mark.to_vec(),
-            MARK_FILL,
-            PathStroke::new(1.0, Color32::BLACK),
-        ));
         if selected || ctx.live == Some(target) {
             paint_rotate_circle(
                 painter,
-                pos(geom::me_rotate_handle_pos(tf, centre_world, m.yaw_deg)),
+                pos(geom::listener_rotate_handle_pos(centre, m.yaw_deg)),
             );
         }
-        let (min, max) = geom::me_badge_rect(tf, centre_world);
-        let badge = Rect::from_min_max(pos(min), pos(max));
+        let labels = geom::listener_layout(centre, m.yaw_deg);
+        paint_listener_name(painter, pos(labels.name_top), k, geom::LISTENER_NAME_FONT);
+        let badge = Rect::from_min_max(pos(labels.badge.0), pos(labels.badge.1));
         paint_badge(painter, badge, params.listeners[k].binaural.value());
         if ctx.shows_height(target, z) {
             paint_height_label(
@@ -838,14 +1007,4 @@ fn resize_cursor(tf: &Transform, shape: &Shape, handle: Handle) -> CursorIcon {
     } else {
         CursorIcon::ResizeVertical
     }
-}
-
-fn hexagon_points(center: Pos2) -> Vec<Pos2> {
-    let (rx, ry) = geom::ME_RADII;
-    (0..6)
-        .map(|i| {
-            let t = TAU * i as f32 / 6.0;
-            center + Vec2::new(rx * t.cos(), ry * t.sin())
-        })
-        .collect()
 }

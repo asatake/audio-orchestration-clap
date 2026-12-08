@@ -118,7 +118,7 @@ pub struct ListenerParams {
     pub binaural: BoolParam,
 }
 
-/// ME 1 at the centre, ME 2 and ME 3 to its left and right.
+/// Listener 1 at the centre, Listener 2 and Listener 3 to its left and right.
 fn default_listener_position(slot: usize) -> (f32, f32) {
     match slot {
         0 => (0.0, -4.0),
@@ -165,7 +165,7 @@ pub struct StageParams {
     #[nested(array, group = "Source")]
     pub sources: [SourceParams; NUM_SOURCES],
 
-    #[nested(array, group = "Me")]
+    #[nested(array, group = "Listener")]
     pub listeners: [ListenerParams; NUM_LISTENERS],
 
     #[id = "master"]

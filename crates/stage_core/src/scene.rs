@@ -14,11 +14,12 @@ pub struct Source {
     pub y: f32,
     /// Height (m) above the stage plane; in stereo it only affects distance attenuation.
     pub z: f32,
-    /// Ellipse width (m); sets how wide the stereo image is.
+    /// Mouth width (m) from input L to input R; sets how wide the stereo image is.
     pub w: f32,
-    /// Ellipse depth (m); stored for the UI only, it does not affect the sound.
+    /// Horn depth (m); stored for the UI only, it does not affect the sound.
     pub d: f32,
-    /// Ellipse orientation in degrees, clockwise seen from above; 0 puts the width axis along +x.
+    /// Orientation in degrees, clockwise seen from above; 0 puts the mouth width axis along +x
+    /// and the mouth facing -y.
     pub yaw_deg: f32,
     pub gain_db: f32,
 }
@@ -108,10 +109,10 @@ fn geometry(src: &Source, lis: &Listener, master: f32) -> Geometry {
     let dz = src.z - lis.z;
     let r = (dx * dx + dy * dy + dz * dz).sqrt();
     let gain = db_to_gain(src.gain_db) * master * R_REF / r.max(R_REF);
-    // Input L sits on the ellipse's own left edge and input R on its right edge, defined by the
+    // Input L sits on the horn's own left mouth end and input R on its right, defined by the
     // source's orientation rather than the listener's, so every listener agrees which side of
-    // the drawn ellipse carries which channel. The image width follows from the angle between
-    // the two edges.
+    // the drawn horn carries which channel. The image width follows from the angle between
+    // the two ends.
     let (sin_a, cos_a) = src.yaw_deg.to_radians().sin_cos();
     let half = src.w * 0.5;
     let (ux, uy) = (half * cos_a, -half * sin_a);
