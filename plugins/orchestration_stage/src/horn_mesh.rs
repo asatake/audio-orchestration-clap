@@ -1,16 +1,22 @@
-//! The solid horn of a source: a flared tube built from elliptical cross sections, and the
-//! painter's-algorithm rendering of it through either view. No GUI dependency. Both views draw
-//! the same mesh so that the shading of a horn agrees between them.
+//! The solids of the stage: the horn of a source (a flared tube built from elliptical cross
+//! sections) and the Listener (a torus with a prism marking where it faces), plus the
+//! painter's-algorithm rendering of them through either view. No GUI dependency. Both views draw
+//! the same mesh so that the shading of an object agrees between them.
 
 use crate::camera::{Projection, V3};
-use crate::stage_geom::{Pt, Shape, Transform, HORN_CONE_SHARE, HORN_THROAT_RATIO};
+use crate::stage_geom::{
+    Pt, Shape, Transform, HORN_CONE_SHARE, HORN_THROAT_RATIO, LISTENER_MARK_BASE,
+    LISTENER_MARK_HALF_BASE, LISTENER_MARK_TIP, LISTENER_RING_RADIUS,
+};
 use std::f32::consts::TAU;
 
 /// Segments around each cross section. With 16, the points at angles 0 and pi are exactly the
 /// mouth ends R and L, which are the audio endpoints.
 pub const N_AROUND: usize = 16;
-/// Largest full height of the mouth (m); a wide mouth stays low.
-const MOUTH_HEIGHT_MAX: f32 = 1.0;
+/// The mouth is this many times as tall as it is wide, up to `MOUTH_HEIGHT_MAX` metres; the
+/// cap keeps a wide mouth from towering over the stage.
+const MOUTH_HEIGHT_RATIO: f32 = 0.8;
+const MOUTH_HEIGHT_MAX: f32 = 1.5;
 /// Fixed world light, normalised on use. It comes from the upper front-left so that the tops
 /// of the horns are brighter than their sides.
 const LIGHT: V3 = [-0.35, -0.45, 0.82];
@@ -24,21 +30,27 @@ pub enum FaceKind {
     Throat,
     /// Closed back end of the throat.
     Cap,
+    /// Tube of a Listener's ring.
+    Ring,
+    /// Prism marking where a Listener faces.
+    Mark,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Face {
     /// Convex polygon in world coordinates.
     pub points: Vec<V3>,
-    /// Unit normal pointing away from the horn's axis (the cap's points away from the mouth).
+    /// Unit outward normal: away from the horn's axis (the cap's points away from the mouth),
+    /// the ring's tube centre line or the prism's inside.
     pub normal: V3,
     pub kind: FaceKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct HornMesh {
+pub struct SolidMesh {
     pub faces: Vec<Face>,
-    /// The open end: the cross section at the mouth, starting at R and passing L at half way.
+    /// The open end of a horn: the cross section at the mouth, starting at R and passing L at
+    /// half way. Empty for Listeners.
     pub mouth_ring: Vec<V3>,
 }
 
@@ -74,8 +86,23 @@ fn centroid(points: &[V3]) -> V3 {
     sum.map(|s| s / n)
 }
 
+/// Quad whose normal comes from its diagonals and is turned to point away from `from`, a
+/// point on the inside of the solid near it.
+fn outward_quad(points: Vec<V3>, from: V3, kind: FaceKind) -> Face {
+    let mid = centroid(&points);
+    let mut normal = normalized(cross(sub(points[2], points[0]), sub(points[3], points[1])));
+    if dot(normal, sub(mid, from)) < 0.0 {
+        normal = normal.map(|c| -c);
+    }
+    Face {
+        points,
+        normal,
+        kind,
+    }
+}
+
 /// Builds the horn of `shape` with its axis at height `z`.
-pub fn horn_mesh(shape: &Shape, z: f32) -> HornMesh {
+pub fn horn_mesh(shape: &Shape, z: f32) -> SolidMesh {
     let (s, c) = shape.yaw_deg.to_radians().sin_cos();
     let uw = [c, -s, 0.0];
     let ud = [s, c, 0.0];
@@ -84,7 +111,7 @@ pub fn horn_mesh(shape: &Shape, z: f32) -> HornMesh {
     let half = shape.w * 0.5;
     let t = HORN_THROAT_RATIO * shape.w.min(2.0 * shape.d);
     let cone = HORN_CONE_SHARE * shape.d;
-    let mouth_height = (shape.w * 0.5).min(MOUTH_HEIGHT_MAX);
+    let mouth_height = (shape.w * MOUTH_HEIGHT_RATIO).min(MOUTH_HEIGHT_MAX);
     let throat_v = t.min(mouth_height * 0.5);
     // (axis distance, horizontal half-width, vertical half-height) of every cross section. The
     // squared falloff opens the cone up like a bell in both directions.
@@ -127,23 +154,13 @@ pub fn horn_mesh(shape: &Shape, z: f32) -> HornMesh {
         for k in 0..N_AROUND {
             let next = (k + 1) % N_AROUND;
             let points = vec![pair[0][k], pair[0][next], pair[1][next], pair[1][k]];
-            let mid = centroid(&points);
-            let along = dot(sub(mid, centre), ud);
+            let along = dot(sub(centroid(&points), centre), ud);
             let on_axis = [
                 centre[0] + ud[0] * along,
                 centre[1] + ud[1] * along,
                 centre[2],
             ];
-            let mut normal =
-                normalized(cross(sub(points[2], points[0]), sub(points[3], points[1])));
-            if dot(normal, sub(mid, on_axis)) < 0.0 {
-                normal = normal.map(|c| -c);
-            }
-            faces.push(Face {
-                points,
-                normal,
-                kind,
-            });
+            faces.push(outward_quad(points, on_axis, kind));
         }
     }
     faces.push(Face {
@@ -151,9 +168,136 @@ pub fn horn_mesh(shape: &Shape, z: f32) -> HornMesh {
         normal: ud,
         kind: FaceKind::Cap,
     });
-    HornMesh {
+    SolidMesh {
         faces,
         mouth_ring: rings[0].clone(),
+    }
+}
+
+/// Sizes (m) of a Listener's solids: a torus of major radius `ring` and tube radius `tube`, and
+/// a triangular prism whose base lies `gap` outside the torus and whose tip is `len` further.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListenerDims {
+    pub ring: f32,
+    pub tube: f32,
+    pub gap: f32,
+    pub half_base: f32,
+    pub len: f32,
+    pub thickness: f32,
+}
+
+/// Sizes in the 3D view, in world metres.
+pub const LISTENER_DIMS_3D: ListenerDims = ListenerDims {
+    ring: 0.6,
+    tube: 0.12,
+    gap: 0.04,
+    half_base: 0.2,
+    len: 0.35,
+    thickness: 0.1,
+};
+
+/// Tube radius and prism thickness of the top view's fixed pixel sizes.
+const TOP_TUBE_PX: f32 = 2.5;
+const TOP_THICKNESS_PX: f32 = 2.0;
+
+impl ListenerDims {
+    /// The top view's fixed pixel sizes converted to world units. The prism's base sits
+    /// `LISTENER_MARK_BASE` and its tip `LISTENER_MARK_TIP` pixels outside the ring's centre
+    /// line, where the labels and the rotate handle expect them.
+    pub fn top_view(metres_per_px: f32) -> Self {
+        let px = |v: f32| v * metres_per_px;
+        Self {
+            ring: px(LISTENER_RING_RADIUS),
+            tube: px(TOP_TUBE_PX),
+            gap: px(LISTENER_MARK_BASE - TOP_TUBE_PX),
+            half_base: px(LISTENER_MARK_HALF_BASE),
+            len: px(LISTENER_MARK_TIP - LISTENER_MARK_BASE),
+            thickness: px(TOP_THICKNESS_PX),
+        }
+    }
+
+    /// Distance from the Listener's centre to the prism's tip.
+    #[cfg(test)]
+    pub fn tip_distance(&self) -> f32 {
+        self.ring + self.tube + self.gap + self.len
+    }
+}
+
+const RING_MAJOR_SEGMENTS: usize = 32;
+const RING_TUBE_SEGMENTS: usize = 8;
+
+/// A Listener at `centre` and height `z` facing `yaw_deg`: the ring's torus, then the prism.
+pub fn listener_mesh(centre: Pt, z: f32, yaw_deg: f32, dims: &ListenerDims) -> SolidMesh {
+    let mut faces = Vec::with_capacity(RING_MAJOR_SEGMENTS * RING_TUBE_SEGMENTS + 5);
+    let ring_point = |i: usize, j: usize| {
+        let theta = TAU * (i % RING_MAJOR_SEGMENTS) as f32 / RING_MAJOR_SEGMENTS as f32;
+        let psi = TAU * (j % RING_TUBE_SEGMENTS) as f32 / RING_TUBE_SEGMENTS as f32;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let (sin_p, cos_p) = psi.sin_cos();
+        let radius = dims.ring + dims.tube * cos_p;
+        [
+            centre.0 + radius * cos_t,
+            centre.1 + radius * sin_t,
+            z + dims.tube * sin_p,
+        ]
+    };
+    for i in 0..RING_MAJOR_SEGMENTS {
+        let theta = TAU * (i as f32 + 0.5) / RING_MAJOR_SEGMENTS as f32;
+        let tube_centre = [
+            centre.0 + dims.ring * theta.cos(),
+            centre.1 + dims.ring * theta.sin(),
+            z,
+        ];
+        for j in 0..RING_TUBE_SEGMENTS {
+            let points = vec![
+                ring_point(i, j),
+                ring_point(i + 1, j),
+                ring_point(i + 1, j + 1),
+                ring_point(i, j + 1),
+            ];
+            faces.push(outward_quad(points, tube_centre, FaceKind::Ring));
+        }
+    }
+
+    let (sin, cos) = yaw_deg.to_radians().sin_cos();
+    let (forward, side) = ([sin, cos], [cos, -sin]);
+    let base = dims.ring + dims.tube + dims.gap;
+    let at = |ahead: f32, across: f32, height: f32| {
+        [
+            centre.0 + forward[0] * ahead + side[0] * across,
+            centre.1 + forward[1] * ahead + side[1] * across,
+            height,
+        ]
+    };
+    let triangle = |height: f32| {
+        vec![
+            at(base, -dims.half_base, height),
+            at(base, dims.half_base, height),
+            at(base + dims.len, 0.0, height),
+        ]
+    };
+    let (top, bottom) = (
+        triangle(z + dims.thickness * 0.5),
+        triangle(z - dims.thickness * 0.5),
+    );
+    let inside = at(base + dims.len / 3.0, 0.0, z);
+    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+        let points = vec![bottom[a], bottom[b], top[b], top[a]];
+        faces.push(outward_quad(points, inside, FaceKind::Mark));
+    }
+    faces.push(Face {
+        points: top,
+        normal: [0.0, 0.0, 1.0],
+        kind: FaceKind::Mark,
+    });
+    faces.push(Face {
+        points: bottom,
+        normal: [0.0, 0.0, -1.0],
+        kind: FaceKind::Mark,
+    });
+    SolidMesh {
+        faces,
+        mouth_ring: Vec::new(),
     }
 }
 
@@ -216,14 +360,14 @@ pub struct PaintFace {
     pub inside: bool,
     pub kind: FaceKind,
     pub depth: f32,
-    /// Index into `HornMesh::faces`.
+    /// Index into `SolidMesh::faces`.
     pub index: usize,
 }
 
 /// Faces sorted far to near by the depth of their centroids. Every face is kept, including
 /// those turned away; nearer ones paint over them, which is what shows the inside of the
 /// open mouth.
-pub fn render(mesh: &HornMesh, view: &impl View) -> Vec<PaintFace> {
+pub fn render(mesh: &SolidMesh, view: &impl View) -> Vec<PaintFace> {
     let light = normalized(LIGHT);
     let mut out: Vec<PaintFace> = mesh
         .faces
@@ -305,7 +449,7 @@ mod tests {
         a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-4)
     }
 
-    fn mouth_extent(mesh: &HornMesh) -> (f32, f32) {
+    fn mouth_extent(mesh: &SolidMesh) -> (f32, f32) {
         let zs = mesh.mouth_ring.iter().map(|p| p[2]);
         (
             zs.clone().fold(f32::MAX, f32::min),
@@ -328,23 +472,23 @@ mod tests {
     }
 
     #[test]
-    fn mouth_is_half_as_tall_as_wide_up_to_one_metre() {
+    fn mouth_is_four_fifths_as_tall_as_wide_up_to_one_and_a_half_metres() {
         let height = |w: f32| {
             let (lo, hi) = mouth_extent(&horn_mesh(&shape(w, 3.0, 0.0), 0.0));
             hi - lo
         };
-        assert!((height(1.5) - 0.75).abs() < 1e-4);
-        assert!((height(6.0) - 1.0).abs() < 1e-4);
-        assert!((height(12.0) - 1.0).abs() < 1e-4);
+        assert!((height(1.5) - 1.2).abs() < 1e-4);
+        assert!((height(3.0) - 1.5).abs() < 1e-4);
+        assert!((height(12.0) - 1.5).abs() < 1e-4);
     }
 
     #[test]
-    fn vertical_extent_never_exceeds_half_a_metre_from_the_axis() {
+    fn vertical_extent_never_exceeds_three_quarters_of_a_metre_from_the_axis() {
         for w in [0.5, 1.0, 3.0, 8.0, 12.0] {
             for d in [0.5, 1.0, 4.0, 12.0] {
                 let mesh = horn_mesh(&shape(w, d, 30.0), 0.0);
                 for face in &mesh.faces {
-                    assert!(face.points.iter().all(|p| p[2].abs() <= 0.5 + 1e-4));
+                    assert!(face.points.iter().all(|p| p[2].abs() <= 0.75 + 1e-4));
                 }
             }
         }
@@ -480,6 +624,89 @@ mod tests {
                 assert!((0..hull.len()).all(|i| cross_at(i, p) >= -1e-2));
             }
         }
+    }
+
+    #[test]
+    fn torus_stays_within_the_tube_around_the_major_circle() {
+        let dims = LISTENER_DIMS_3D;
+        let mesh = listener_mesh((1.0, -2.0), 0.5, 40.0, &dims);
+        let ring: Vec<&Face> = mesh
+            .faces
+            .iter()
+            .filter(|f| f.kind == FaceKind::Ring)
+            .collect();
+        assert_eq!(ring.len(), RING_MAJOR_SEGMENTS * RING_TUBE_SEGMENTS);
+        for face in &ring {
+            for p in &face.points {
+                let d = (p[0] - 1.0).hypot(p[1] + 2.0);
+                assert!(d >= dims.ring - dims.tube - 1e-4 && d <= dims.ring + dims.tube + 1e-4);
+                assert!((p[2] - 0.5).abs() <= dims.tube + 1e-4);
+            }
+            // Outward means away from the tube's centre line.
+            let mid = centroid(&face.points);
+            let radial = (mid[0] - 1.0).hypot(mid[1] + 2.0);
+            let line = [
+                1.0 + (mid[0] - 1.0) / radial * dims.ring,
+                -2.0 + (mid[1] + 2.0) / radial * dims.ring,
+                0.5,
+            ];
+            assert!(dot(face.normal, sub(mid, line)) > 0.0);
+        }
+    }
+
+    #[test]
+    fn top_view_of_the_listener_shows_the_upward_faces_far_to_near() {
+        let tf = Transform::fit(RECT);
+        let dims = ListenerDims::top_view(1.0 / tf.length(1.0));
+        let mesh = listener_mesh((0.0, 0.0), 0.0, 0.0, &dims);
+        let painted = render(&mesh, &Top(tf));
+        assert_eq!(painted.len(), mesh.faces.len());
+        for face in &painted {
+            assert_eq!(face.inside, mesh.faces[face.index].normal[2] <= 0.0);
+        }
+        assert!(painted.windows(2).all(|w| w[0].depth >= w[1].depth));
+        assert!(painted
+            .iter()
+            .any(|f| f.kind == FaceKind::Mark && !f.inside));
+    }
+
+    #[test]
+    fn prism_tip_lies_ahead_of_the_ring_along_the_yaw() {
+        let dims = LISTENER_DIMS_3D;
+        for yaw in [0.0f32, 90.0, 200.0] {
+            let mesh = listener_mesh((1.0, 2.0), 0.0, yaw, &dims);
+            let (sin, cos) = yaw.to_radians().sin_cos();
+            let reach = mesh
+                .faces
+                .iter()
+                .filter(|f| f.kind == FaceKind::Mark)
+                .flat_map(|f| f.points.iter())
+                .map(|p| (p[0] - 1.0) * sin + (p[1] - 2.0) * cos)
+                .fold(f32::MIN, f32::max);
+            assert!((reach - (0.6 + 0.12 + 0.04 + 0.35)).abs() < 1e-4);
+            assert!((reach - dims.tip_distance()).abs() < 1e-4);
+            let marks = mesh.faces.iter().filter(|f| f.kind == FaceKind::Mark);
+            assert_eq!(marks.count(), 5);
+        }
+    }
+
+    #[test]
+    fn top_view_sizes_keep_the_mark_where_the_labels_expect_it() {
+        let tf = Transform::fit(RECT);
+        let dims = ListenerDims::top_view(1.0 / tf.length(1.0));
+        let px = tf.length(dims.tip_distance());
+        assert!((px - (LISTENER_RING_RADIUS + LISTENER_MARK_TIP)).abs() < 1e-3);
+        assert!((tf.length(dims.ring) - 13.0).abs() < 1e-3);
+        assert!((tf.length(dims.ring + dims.tube + dims.gap) - 16.0).abs() < 1e-3);
+        let mesh = listener_mesh((0.0, 0.0), 0.0, 0.0, &dims);
+        let painted = render(&mesh, &Top(tf));
+        let tip = painted
+            .iter()
+            .flat_map(|f| f.points.iter())
+            .map(|p| tf.to_world(*p).1)
+            .fold(f32::MIN, f32::max);
+        let c = tf.to_screen((0.0, 0.0)).1;
+        assert!((c - tf.to_screen((0.0, tip)).1 - 25.0).abs() < 1e-2);
     }
 
     #[test]

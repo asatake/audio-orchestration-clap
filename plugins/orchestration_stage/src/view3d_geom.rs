@@ -2,21 +2,14 @@
 //! and hit testing. Sources are horns and Listeners are rings, both lying flat at their own height.
 
 use crate::camera::{Projection, V3};
-use crate::horn_mesh::{self, PaintFace, Perspective};
+use crate::horn_mesh::{self, PaintFace, Perspective, LISTENER_DIMS_3D};
 use crate::stage_geom::{self as geom, ListenerGeom, Pt, Shape, Target, LISTENER_NAME_HEIGHT};
 use std::f32::consts::TAU;
 
-/// World radius (m) of the Listener ring. Like the top view, the ring is not affected by yaw.
-pub const LISTENER_RADIUS_3D: f32 = 0.6;
 /// Pixel radius around an object's centre that always counts as the body, so far-away objects
 /// stay grabbable.
 pub const MIN_PICK_PX: f32 = 8.0;
 const RING_SEGMENTS: usize = 32;
-/// Facing mark in the ring's plane: distances (m) from the ring's edge to its base and tip, and
-/// its half-width.
-const MARK_BASE: f32 = 0.06;
-const MARK_TIP: f32 = 0.4;
-const MARK_HALF_BASE: f32 = 0.2;
 /// Pixels from a mouth end to its L / R letter, and from the throat to the number badge.
 const LETTER_OUTSET_PX: f32 = 9.0;
 const NUMBER_OUTSET_PX: f32 = 14.0;
@@ -28,14 +21,14 @@ pub struct Item {
     pub depth: f32,
     pub centre: Pt,
     pub z: f32,
-    /// Convex hull of the projected solid horn, or the projected ring of a Listener. It is what
+    /// Convex hull of the projected solid (horn, or ring with its facing mark). It is what
     /// selection outlines and hit testing use.
     pub body: Vec<Pt>,
     /// Same outline on the z = 0 plane; empty when `z` is 0.
     pub shadow: Vec<Pt>,
     /// Vertical line from the body down (or up) to the z = 0 plane.
     pub stem: Option<(Pt, Pt)>,
-    /// Shaded faces of a horn, far to near; empty for Listeners.
+    /// Shaded faces of the solid, far to near.
     pub faces: Vec<PaintFace>,
     /// Closed rim of the horn's mouth; empty for Listeners.
     pub mouth: Vec<Pt>,
@@ -43,8 +36,8 @@ pub struct Item {
     pub number_at: Option<Pt>,
     /// Positions of the L and R letters, outside the mouth ends.
     pub letters_at: Option<(Pt, Pt)>,
-    /// Facing mark of a Listener; empty for sources.
-    pub mark: Vec<Pt>,
+    /// Projected disc inside a Listener's ring, painted in the canvas colour; empty for sources.
+    pub hole: Vec<Pt>,
     /// Top centre of a Listener's name.
     pub name_top: Option<Pt>,
     /// Screen rect `(min, max)` of a Listener's mode badge.
@@ -76,37 +69,14 @@ fn unit(v: Pt) -> Option<Pt> {
     (len > 1e-3).then(|| (v.0 / len, v.1 / len))
 }
 
-fn ring_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
+/// Circle of `radius` around the Listener, as the ground shape of its shadow and the hole.
+fn ring_outline(m: &ListenerGeom, radius: f32) -> Vec<(f32, f32)> {
     (0..RING_SEGMENTS)
         .map(|i| {
             let t = TAU * i as f32 / RING_SEGMENTS as f32;
-            (
-                m.x + LISTENER_RADIUS_3D * t.cos(),
-                m.y + LISTENER_RADIUS_3D * t.sin(),
-            )
+            (m.x + radius * t.cos(), m.y + radius * t.sin())
         })
         .collect()
-}
-
-/// Triangle in the Listener's plane, just outside the ring and pointing along the facing
-/// direction.
-fn mark_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
-    let (s, c) = m.yaw_deg.to_radians().sin_cos();
-    let f = (s, c);
-    let side = (-f.1, f.0);
-    let along = |d: f32| (m.x + f.0 * d, m.y + f.1 * d);
-    let base = along(LISTENER_RADIUS_3D + MARK_BASE);
-    vec![
-        (
-            base.0 - side.0 * MARK_HALF_BASE,
-            base.1 - side.1 * MARK_HALF_BASE,
-        ),
-        (
-            base.0 + side.0 * MARK_HALF_BASE,
-            base.1 + side.1 * MARK_HALF_BASE,
-        ),
-        along(LISTENER_RADIUS_3D + MARK_TIP),
-    ]
 }
 
 /// Projects `outline` at height `z`, and again at z = 0 with the stem when `z` is not 0.
@@ -174,7 +144,7 @@ fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
         mouth: proj.clip_polygon(&mesh.mouth_ring),
         number_at,
         letters_at,
-        mark: Vec::new(),
+        hole: Vec::new(),
         name_top: None,
         badge: None,
     })
@@ -183,14 +153,18 @@ fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
 fn listener_item(proj: &Projection, k: usize, m: &ListenerGeom, z: f32) -> Option<Item> {
     let centre = [m.x, m.y, z];
     let (screen, depth) = proj.project(centre)?;
-    let (body, shadow, stem) = body_shadow_stem(proj, centre, &ring_outline(m));
-    let mark = proj.clip_polygon(&at_height(&mark_outline(m), z));
-    let lowest = body
+    let dims = LISTENER_DIMS_3D;
+    let (_, shadow, stem) = body_shadow_stem(proj, centre, &ring_outline(m, dims.ring));
+    let mesh = horn_mesh::listener_mesh((m.x, m.y), z, m.yaw_deg, &dims);
+    let faces = horn_mesh::render(&mesh, &Perspective(proj));
+    let all: Vec<Pt> = faces
         .iter()
-        .chain(&mark)
-        .map(|p| p.1)
-        .fold(screen.1, f32::max);
+        .flat_map(|f| f.points.iter().copied())
+        .collect();
+    let body = horn_mesh::silhouette(&all);
+    let lowest = body.iter().map(|p| p.1).fold(screen.1, f32::max);
     let labels = geom::listener_labels(screen.0, lowest, LISTENER_NAME_HEIGHT);
+    let hole = ring_outline(m, dims.ring - dims.tube);
     Some(Item {
         target: Target::Listener(k),
         depth,
@@ -199,11 +173,11 @@ fn listener_item(proj: &Projection, k: usize, m: &ListenerGeom, z: f32) -> Optio
         body,
         shadow,
         stem,
-        faces: Vec::new(),
+        faces,
         mouth: Vec::new(),
         number_at: None,
         letters_at: None,
-        mark,
+        hole: proj.clip_polygon(&at_height(&hole, z)),
         name_top: Some(labels.name_top),
         badge: Some(labels.badge),
     })
@@ -368,25 +342,30 @@ mod tests {
         let down = at(180.0);
         let up = at(0.0);
         assert!(down.name_top.unwrap().1 > up.name_top.unwrap().1);
-        let mark_bottom = down.mark.iter().map(|p| p.1).fold(f32::MIN, f32::max);
-        assert!((down.name_top.unwrap().1 - (mark_bottom + 5.0)).abs() < 1e-3);
+        let lowest = |item: &Item| item.body.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        assert!((down.name_top.unwrap().1 - (lowest(&down) + 5.0)).abs() < 1e-3);
+        assert!((up.name_top.unwrap().1 - (lowest(&up) + 5.0)).abs() < 1e-3);
         assert!(down.badge.unwrap().0 .1 > up.badge.unwrap().0 .1);
     }
 
     #[test]
-    fn listener_ring_is_a_closed_circle_around_the_centre() {
+    fn listener_solid_is_a_ring_with_a_hole_and_a_mark() {
         let proj = Projection::new(camera(0.0, 89.0, 40.0), RECT);
         let items = scene_items(&proj, &[], &[listener(0.0, 0.0)], &[], &[0.0]);
         let item = &items[0];
-        assert_eq!(item.body.len(), RING_SEGMENTS);
-        let radii: Vec<f32> = item
-            .body
+        let ppm = proj.pixels_per_metre_at_origin();
+        let dist = |p: &Pt| (p.0 - item.centre.0).hypot(p.1 - item.centre.1);
+        // The hull reaches the prism tip, and the hole is the disc inside the tube.
+        let reach = LISTENER_DIMS_3D.tip_distance() * ppm;
+        let farthest = item.body.iter().map(dist).fold(0.0, f32::max);
+        assert!((farthest - reach).abs() < 0.05 * reach);
+        let inner = (LISTENER_DIMS_3D.ring - LISTENER_DIMS_3D.tube) * ppm;
+        assert_eq!(item.hole.len(), RING_SEGMENTS);
+        assert!(item
+            .hole
             .iter()
-            .map(|p| (p.0 - item.centre.0).hypot(p.1 - item.centre.1))
-            .collect();
-        let expected = LISTENER_RADIUS_3D * proj.pixels_per_metre_at_origin();
-        assert!(radii.iter().all(|r| (r - expected).abs() < 0.05 * expected));
-        assert!(item.faces.is_empty() && item.mouth.is_empty());
+            .all(|p| (dist(p) - inner).abs() < 0.05 * inner));
+        assert!(!item.faces.is_empty() && item.mouth.is_empty());
     }
 
     #[test]
@@ -499,12 +478,16 @@ mod tests {
             yaw_deg: 0.0,
         })];
         let items = scene_items(&proj, &[], &listeners, &[], &[0.0]);
-        let tip = items[0].mark[2];
-        // Facing +y is up the screen in a nearly top-down view.
-        assert!(tip.1 < items[0].centre.1);
-        assert!((tip.0 - items[0].centre.0).abs() < 2.0);
-        let reach = LISTENER_RADIUS_3D + MARK_TIP;
-        let expected = reach * proj.pixels_per_metre_at_origin();
-        assert!(((items[0].centre.1 - tip.1) - expected).abs() < 0.05 * expected);
+        let top = items[0]
+            .body
+            .iter()
+            .copied()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        // Facing +y is up the screen in a nearly top-down view, and the tip is the highest point.
+        assert!(top.1 < items[0].centre.1);
+        assert!((top.0 - items[0].centre.0).abs() < 4.0);
+        let expected = LISTENER_DIMS_3D.tip_distance() * proj.pixels_per_metre_at_origin();
+        assert!(((items[0].centre.1 - top.1) - expected).abs() < 0.05 * expected);
     }
 }

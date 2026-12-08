@@ -22,10 +22,10 @@ pub const SHADOW_PER_METRE: f32 = 0.3;
 pub const LISTENER_RING_RADIUS: f32 = 13.0;
 /// The Listener body counts as hit this many pixels beyond the ring.
 const LISTENER_HIT_PAD: f32 = 3.0;
-const LISTENER_MARK_HALF_BASE: f32 = 6.0;
+pub const LISTENER_MARK_HALF_BASE: f32 = 6.0;
 /// Distances from the ring's edge to the base and to the tip of the facing mark.
-const LISTENER_MARK_BASE: f32 = 3.0;
-const LISTENER_MARK_TIP: f32 = 12.0;
+pub const LISTENER_MARK_BASE: f32 = 3.0;
+pub const LISTENER_MARK_TIP: f32 = 12.0;
 /// Gap between the lowest point of ring and facing mark and the top of the Listener name.
 const LISTENER_NAME_GAP: f32 = 5.0;
 /// Height of the 11 px Listener name; the badge sits below it.
@@ -37,7 +37,7 @@ const LISTENER_BADGE_GAP: f32 = 4.0;
 /// Share of the horn depth taken by the flaring cone; the rest is the straight throat.
 pub const HORN_CONE_SHARE: f32 = 0.75;
 /// Throat half-width relative to the smaller of the mouth width and twice the depth.
-pub const HORN_THROAT_RATIO: f32 = 0.2;
+pub const HORN_THROAT_RATIO: f32 = 0.25;
 /// Minimum spacing (m) between a newly placed source and existing ones.
 const PLACE_SPACING: f32 = 1.5;
 
@@ -900,7 +900,7 @@ mod tests {
     fn hull_is_narrow_at_the_throat_and_pad_grows_it() {
         let t = tf();
         let s = shape(0.0, 8.0, 8.0, 4.0);
-        let near_throat = t.to_screen((2.0, 11.9));
+        let near_throat = t.to_screen((3.0, 11.9));
         let near_mouth = t.to_screen((2.0, 8.5));
         assert!(!body_contains(&t, &s, near_throat, 0.0));
         assert!(body_contains(&t, &s, near_mouth, 0.0));
@@ -927,7 +927,7 @@ mod tests {
     fn horn_outline_flares_from_the_throat_to_the_mouth() {
         let s = rotated(0.0, 0.0, 6.0, 4.0, 0.0);
         let h = horn(&s);
-        let t = 0.2 * 6.0f32.min(8.0);
+        let t = 0.25 * 6.0f32.min(8.0);
         assert!(approx_pt(h.hull[2], (t, 4.0)));
         assert!(approx_pt(h.hull[3], (-t, 4.0)));
         // The outline starts at L, ends at R and narrows monotonically towards the throat.
@@ -939,7 +939,7 @@ mod tests {
         assert!(approx_pt(left[4], (-t, 3.0)));
         // A shallow horn keeps the throat narrow relative to its depth.
         let flat = horn(&rotated(0.0, 0.0, 6.0, 0.5, 0.0));
-        assert!(approx_pt(flat.hull[2], (0.2, 0.5)));
+        assert!(approx_pt(flat.hull[2], (0.25, 0.5)));
     }
 
     #[test]

@@ -26,7 +26,9 @@ const HORN_LIP: Color32 = Color32::from_rgb(0xfd, 0xe9, 0xb0);
 const HORN_LETTER: Color32 = Color32::from_rgb(0xf3, 0xd7, 0x9a);
 const HORN_NUMBER: Color32 = Color32::from_rgb(0xf6, 0xc7, 0x5a);
 const HORN_NUMBER_STROKE: Color32 = Color32::from_rgb(0xe0, 0xa4, 0x3a);
-const LISTENER_CYAN: Color32 = Color32::from_rgb(0x5a, 0xd8, 0xf0);
+const LISTENER_RING: Color32 = Color32::from_rgb(0x5a, 0xd8, 0xf0);
+const LISTENER_MARK: Color32 = Color32::from_rgb(0x3f, 0xb8, 0xd0);
+const LISTENER_INNER: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x55);
 const LISTENER_NAME: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe0);
 const BADGE_STEREO: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x45);
 const BADGE_STEREO_TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
@@ -597,30 +599,28 @@ fn shaded(color: Color32, shade: f32) -> Color32 {
     Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
 }
 
-fn face_color(face: &PaintFace) -> Color32 {
+/// Colour of a face; `selected` turns a Listener's ring orange, the prism keeps its cyan.
+fn face_color(face: &PaintFace, selected: bool) -> Color32 {
     match (face.inside, face.kind) {
         (true, FaceKind::Outer) => HORN_INNER_CONE,
-        (true, _) => HORN_INNER_THROAT,
+        (true, FaceKind::Throat | FaceKind::Cap) => HORN_INNER_THROAT,
+        (true, FaceKind::Ring | FaceKind::Mark) => LISTENER_INNER,
         (false, FaceKind::Outer) => shaded(HORN_OUTER, face.shade),
         (false, FaceKind::Throat) => shaded(HORN_THROAT, face.shade),
         (false, FaceKind::Cap) => shaded(HORN_CAP, face.shade),
+        (false, FaceKind::Ring) => {
+            shaded(if selected { SELECTION } else { LISTENER_RING }, face.shade)
+        }
+        (false, FaceKind::Mark) => shaded(LISTENER_MARK, face.shade),
     }
 }
 
-/// Paints a shaded horn: all faces as one mesh, the rim of the mouth, and the silhouette.
-/// One mesh because adjacent anti-aliased polygons would leave hairline seams between faces;
-/// the silhouette stroke then smooths the mesh's aliased edge.
-pub(crate) fn paint_horn(
-    painter: &egui::Painter,
-    faces: &[PaintFace],
-    mouth: &[Pos2],
-    silhouette: &[Pos2],
-    selected: bool,
-    dashed: bool,
-) {
+/// All faces as one mesh. One mesh because adjacent anti-aliased polygons would leave hairline
+/// seams between faces; a silhouette stroke then smooths the mesh's aliased edge.
+fn paint_faces(painter: &egui::Painter, faces: &[PaintFace], selected: bool) {
     let mut mesh = egui::epaint::Mesh::default();
     for face in faces {
-        let color = face_color(face);
+        let color = face_color(face, selected);
         let first = mesh.vertices.len() as u32;
         for &p in &face.points {
             mesh.colored_vertex(pos(p), color);
@@ -630,18 +630,34 @@ pub(crate) fn paint_horn(
         }
     }
     painter.add(egui::Shape::mesh(mesh));
-    if mouth.len() >= 2 {
-        painter.add(egui::Shape::closed_line(
-            mouth.to_vec(),
-            Stroke::new(2.0, HORN_LIP),
-        ));
-    }
+}
+
+fn paint_silhouette(painter: &egui::Painter, silhouette: &[Pos2], dashed: bool) {
     paint_outline(
         painter,
         silhouette,
         Stroke::new(1.0, Color32::from_black_alpha(110)),
         dashed,
     );
+}
+
+/// Paints a shaded horn: the faces, the rim of the mouth, and the silhouette.
+pub(crate) fn paint_horn(
+    painter: &egui::Painter,
+    faces: &[PaintFace],
+    mouth: &[Pos2],
+    silhouette: &[Pos2],
+    selected: bool,
+    dashed: bool,
+) {
+    paint_faces(painter, faces, selected);
+    if mouth.len() >= 2 {
+        painter.add(egui::Shape::closed_line(
+            mouth.to_vec(),
+            Stroke::new(2.0, HORN_LIP),
+        ));
+    }
+    paint_silhouette(painter, silhouette, dashed);
     if selected {
         paint_outline(painter, silhouette, Stroke::new(2.5, SELECTION), dashed);
     }
@@ -702,30 +718,26 @@ fn paint_rotate_circle(painter: &egui::Painter, c: Pos2) {
     );
 }
 
-/// Listener ring on the canvas colour so that the grid does not show through; `points` is the
-/// ring outline in screen space.
-pub(crate) fn paint_ring(
+/// Paints a Listener's solid. The disc inside the ring, `hole` in screen space, is painted in
+/// the canvas colour first so that the grid does not show through the torus's hole.
+pub(crate) fn paint_listener_solid(
     painter: &egui::Painter,
-    points: Vec<Pos2>,
+    faces: &[PaintFace],
+    hole: Vec<Pos2>,
     background: Color32,
+    silhouette: &[Pos2],
     selected: bool,
     dashed: bool,
 ) {
-    painter.add(egui::Shape::convex_polygon(
-        points.clone(),
-        background,
-        PathStroke::NONE,
-    ));
-    let color = if selected { SELECTION } else { LISTENER_CYAN };
-    paint_outline(painter, &points, Stroke::new(3.0, color), dashed);
-}
-
-pub(crate) fn paint_listener_mark(painter: &egui::Painter, triangle: Vec<Pos2>) {
-    painter.add(egui::Shape::convex_polygon(
-        triangle,
-        LISTENER_CYAN,
-        PathStroke::NONE,
-    ));
+    if hole.len() >= 3 {
+        painter.add(egui::Shape::convex_polygon(
+            hole,
+            background,
+            PathStroke::NONE,
+        ));
+    }
+    paint_faces(painter, faces, selected);
+    paint_silhouette(painter, silhouette, dashed);
 }
 
 pub(crate) fn paint_listener_name(painter: &egui::Painter, top: Pos2, k: usize, font: f32) {
@@ -918,18 +930,27 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         let z = params.listeners[k].z.value();
         let centre = tf.to_screen((m.x, m.y));
         let selected = ctx.selected == Some(target);
-        paint_ring(
+        let dims = horn_mesh::ListenerDims::top_view(1.0 / tf.length(1.0));
+        let faces = horn_mesh::render(
+            &horn_mesh::listener_mesh((m.x, m.y), z, m.yaw_deg, &dims),
+            &horn_mesh::Top(*tf),
+        );
+        let all: Vec<Pt> = faces
+            .iter()
+            .flat_map(|f| f.points.iter().copied())
+            .collect();
+        let silhouette: Vec<Pos2> = horn_mesh::silhouette(&all).into_iter().map(pos).collect();
+        paint_listener_solid(
             painter,
-            circle_points(pos(centre), geom::LISTENER_RING_RADIUS),
+            &faces,
+            circle_points(
+                pos(centre),
+                geom::LISTENER_RING_RADIUS - tf.length(dims.tube),
+            ),
             ctx.background,
+            &silhouette,
             selected,
             z < 0.0,
-        );
-        paint_listener_mark(
-            painter,
-            geom::listener_mark_points(centre, m.yaw_deg)
-                .map(pos)
-                .to_vec(),
         );
         if selected || ctx.live == Some(target) {
             paint_rotate_circle(

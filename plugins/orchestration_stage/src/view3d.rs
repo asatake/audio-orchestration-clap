@@ -8,8 +8,8 @@ use crate::params::{
 use crate::stage_geom::{self as geom, Pt, Target};
 use crate::stage_view::{
     apply_height, height_param, paint_badge, paint_height_label, paint_horn, paint_letter,
-    paint_listener_mark, paint_listener_name, paint_number_badge, paint_ring, pos, pt, scene_slots,
-    set, Drag, Snap, StageView, YAW_STEP_DEG,
+    paint_listener_name, paint_listener_solid, paint_number_badge, pos, pt, scene_slots, set, Drag,
+    Snap, StageView, YAW_STEP_DEG,
 };
 use crate::view3d_geom::{self as scene, Hit3d, Item};
 use egui::{epaint::PathStroke, Color32, CursorIcon, PointerButton, Pos2, Sense};
@@ -334,7 +334,7 @@ fn paint_source(
     }
 }
 
-/// Paints a ring, facing mark, name and badge; returns the lowest screen y it occupies.
+/// Paints a Listener's solid, name and badge; returns the lowest screen y it occupies.
 fn paint_listener(
     painter: &egui::Painter,
     params: &StageParams,
@@ -344,16 +344,15 @@ fn paint_listener(
     background: Color32,
     selected: bool,
 ) -> f32 {
-    paint_ring(
+    paint_listener_solid(
         painter,
-        screen_points(&item.body),
+        &item.faces,
+        screen_points(&item.hole),
         background,
+        &screen_points(&item.body),
         selected,
         item.z < 0.0,
     );
-    if item.mark.len() >= 3 {
-        paint_listener_mark(painter, screen_points(&item.mark));
-    }
     if let Some(top) = item.name_top {
         paint_listener_name(painter, pos(top), k, font);
     }
