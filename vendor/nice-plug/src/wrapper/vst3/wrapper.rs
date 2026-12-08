@@ -246,8 +246,8 @@ impl<P: Vst3Plugin> IComponentTrait for Wrapper<P> {
 
                     kResultOk
                 } else if aux_output_idx < current_audio_io_layout.aux_output_ports.len() {
-                    // Studio One / Fender Studio Pro refuses to enable kAux output buses on
-                    // effects, so extra outputs are reported as kMain.
+                    // Studio One / Fender Studio Pro does not offer kAux output buses for routing,
+                    // on effects or on instruments, so extra outputs are reported as kMain.
                     info.busType = K_BUS_TYPE_MAIN;
                     info.channelCount =
                         current_audio_io_layout.aux_output_ports[aux_output_idx].get() as i32;
