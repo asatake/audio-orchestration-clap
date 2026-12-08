@@ -114,7 +114,7 @@ impl NiceEguiApp for StageApp {
                 }
             }
             ui.add_space(24.0);
-            if let Some(enable) = stepper(ui, "ME") {
+            if let Some(enable) = stepper(ui, "Listeners") {
                 let slots = self.params.listeners.iter().map(|l| &l.on);
                 step_slots(&setter, slots, enable, 1);
             }

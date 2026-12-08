@@ -11,16 +11,16 @@ pub const VIEW: Range = (-17.0, 17.0);
 
 /// Pixel radius of a resize handle's hit area.
 pub const HANDLE_RADIUS: f32 = 6.0;
-/// Pixel radii of the ME hexagon (fixed size, not scaled with the view).
-pub const ME_RADII: (f32, f32) = (22.0, 17.6);
-/// Pixels between a source's Top handle (or an ME's outline) and its rotate handle.
+/// Pixel radii of the Listener hexagon (fixed size, not scaled with the view).
+pub const LISTENER_RADII: (f32, f32) = (22.0, 17.6);
+/// Pixels between a source's Top handle (or a Listener's outline) and its rotate handle.
 pub const ROTATE_HANDLE_GAP: f32 = 16.0;
 /// Shadow displacement in world metres per metre of height.
 pub const SHADOW_PER_METRE: f32 = 0.3;
-const ME_MARK_HALF_BASE: f32 = 6.0;
-const ME_MARK_LENGTH: f32 = 10.0;
-const ME_BADGE_SIZE: Pt = (28.0, 16.0);
-const ME_BADGE_GAP: f32 = 4.0;
+const LISTENER_MARK_HALF_BASE: f32 = 6.0;
+const LISTENER_MARK_LENGTH: f32 = 10.0;
+const LISTENER_BADGE_SIZE: Pt = (28.0, 16.0);
+const LISTENER_BADGE_GAP: f32 = 4.0;
 /// Minimum spacing (m) between a newly placed source and existing ones.
 const PLACE_SPACING: f32 = 1.5;
 
@@ -94,9 +94,9 @@ pub struct Shape {
     pub yaw_deg: f32,
 }
 
-/// An enabled ME in world coordinates.
+/// An enabled Listener in world coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeGeom {
+pub struct ListenerGeom {
     pub x: f32,
     pub y: f32,
     pub yaw_deg: f32,
@@ -106,24 +106,26 @@ pub struct MeGeom {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Source(usize),
-    Me(usize),
+    Listener(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     SourceHandle(usize, Handle),
     SourceRotate(usize),
-    MeRotate(usize),
-    MeBadge(usize),
+    ListenerRotate(usize),
+    ListenerBadge(usize),
     Source(usize),
-    Me(usize),
+    Listener(usize),
 }
 
 impl Hit {
     pub fn target(self) -> Target {
         match self {
             Hit::SourceHandle(i, _) | Hit::SourceRotate(i) | Hit::Source(i) => Target::Source(i),
-            Hit::MeRotate(i) | Hit::MeBadge(i) | Hit::Me(i) => Target::Me(i),
+            Hit::ListenerRotate(i) | Hit::ListenerBadge(i) | Hit::Listener(i) => {
+                Target::Listener(i)
+            }
         }
     }
 }
@@ -145,8 +147,8 @@ pub fn screen_axes(yaw_deg: f32) -> (Pt, Pt) {
     ((c, s), (s, -c))
 }
 
-/// Screen-space unit vector of an ME's forward direction.
-fn me_forward(yaw_deg: f32) -> Pt {
+/// Screen-space unit vector of a Listener's forward direction.
+fn listener_forward(yaw_deg: f32) -> Pt {
     screen_axes(yaw_deg).1
 }
 
@@ -173,34 +175,37 @@ pub fn rotate_handle_pos(tf: &Transform, shape: &Shape) -> Pt {
     offset(top, screen_axes(shape.yaw_deg).1, ROTATE_HANDLE_GAP)
 }
 
-/// Screen position of an ME's rotate handle, outside the hexagon along its forward direction.
-pub fn me_rotate_handle_pos(tf: &Transform, centre_world: Pt, yaw_deg: f32) -> Pt {
+/// Screen position of a Listener's rotate handle, outside the hexagon along its forward direction.
+pub fn listener_rotate_handle_pos(tf: &Transform, centre_world: Pt, yaw_deg: f32) -> Pt {
     offset(
         tf.to_screen(centre_world),
-        me_forward(yaw_deg),
-        ME_RADII.0 + ROTATE_HANDLE_GAP,
+        listener_forward(yaw_deg),
+        LISTENER_RADII.0 + ROTATE_HANDLE_GAP,
     )
 }
 
-/// Screen triangle marking an ME's facing: base on the hexagon outline, tip pointing outwards.
-pub fn me_mark_points(tf: &Transform, centre_world: Pt, yaw_deg: f32) -> [Pt; 3] {
-    let f = me_forward(yaw_deg);
+/// Screen triangle marking a Listener's facing: base on the hexagon outline, tip pointing outwards.
+pub fn listener_mark_points(tf: &Transform, centre_world: Pt, yaw_deg: f32) -> [Pt; 3] {
+    let f = listener_forward(yaw_deg);
     let side = (-f.1, f.0);
-    let base = offset(tf.to_screen(centre_world), f, ME_RADII.0);
+    let base = offset(tf.to_screen(centre_world), f, LISTENER_RADII.0);
     [
-        offset(base, side, -ME_MARK_HALF_BASE),
-        offset(base, side, ME_MARK_HALF_BASE),
-        offset(base, f, ME_MARK_LENGTH),
+        offset(base, side, -LISTENER_MARK_HALF_BASE),
+        offset(base, side, LISTENER_MARK_HALF_BASE),
+        offset(base, f, LISTENER_MARK_LENGTH),
     ]
 }
 
-/// Screen rect `(min, max)` of an ME's mode badge, centred below the hexagon and never rotated.
-pub fn me_badge_rect(tf: &Transform, centre_world: Pt) -> (Pt, Pt) {
+/// Screen rect `(min, max)` of a Listener's mode badge, centred below the hexagon and never rotated.
+pub fn listener_badge_rect(tf: &Transform, centre_world: Pt) -> (Pt, Pt) {
     let c = tf.to_screen(centre_world);
-    let top = c.1 + ME_RADII.1 + ME_BADGE_GAP;
+    let top = c.1 + LISTENER_RADII.1 + LISTENER_BADGE_GAP;
     (
-        (c.0 - ME_BADGE_SIZE.0 * 0.5, top),
-        (c.0 + ME_BADGE_SIZE.0 * 0.5, top + ME_BADGE_SIZE.1),
+        (c.0 - LISTENER_BADGE_SIZE.0 * 0.5, top),
+        (
+            c.0 + LISTENER_BADGE_SIZE.0 * 0.5,
+            top + LISTENER_BADGE_SIZE.1,
+        ),
     )
 }
 
@@ -244,31 +249,31 @@ fn source_hovered(tf: &Transform, s: &Shape, p: Pt) -> bool {
         || near(p, rotate_handle_pos(tf, s))
 }
 
-fn me_body_contains(tf: &Transform, m: &MeGeom, p: Pt) -> bool {
-    in_ellipse(p, tf.to_screen((m.x, m.y)), ME_RADII, 0.0)
+fn listener_body_contains(tf: &Transform, m: &ListenerGeom, p: Pt) -> bool {
+    in_ellipse(p, tf.to_screen((m.x, m.y)), LISTENER_RADII, 0.0)
 }
 
-fn me_hovered(tf: &Transform, m: &MeGeom, p: Pt) -> bool {
-    me_body_contains(tf, m, p)
-        || near(p, me_rotate_handle_pos(tf, (m.x, m.y), m.yaw_deg))
-        || in_rect(p, me_badge_rect(tf, (m.x, m.y)))
+fn listener_hovered(tf: &Transform, m: &ListenerGeom, p: Pt) -> bool {
+    listener_body_contains(tf, m, p)
+        || near(p, listener_rotate_handle_pos(tf, (m.x, m.y), m.yaw_deg))
+        || in_rect(p, listener_badge_rect(tf, (m.x, m.y)))
 }
 
 /// Topmost object whose hover region contains the pixel point. Paint order is every source by
-/// index, then every ME by index, so MEs cover sources and higher indices cover lower ones.
+/// index, then every Listener by index, so Listeners cover sources and higher indices cover lower ones.
 pub fn hovered(
     tf: &Transform,
     shapes: &[Option<Shape>],
-    mes: &[Option<MeGeom>],
+    listeners: &[Option<ListenerGeom>],
     p: Pt,
 ) -> Option<Target> {
-    let me = mes
+    let listener = listeners
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, m)| m.is_some_and(|m| me_hovered(tf, &m, p)))
-        .map(|(i, _)| Target::Me(i));
-    me.or_else(|| {
+        .find(|(_, m)| m.is_some_and(|m| listener_hovered(tf, &m, p)))
+        .map(|(i, _)| Target::Listener(i));
+    listener.or_else(|| {
         shapes
             .iter()
             .enumerate()
@@ -281,7 +286,7 @@ pub fn hovered(
 fn live_handle_hit(
     tf: &Transform,
     shapes: &[Option<Shape>],
-    mes: &[Option<MeGeom>],
+    listeners: &[Option<ListenerGeom>],
     target: Target,
     p: Pt,
 ) -> Option<Hit> {
@@ -292,9 +297,10 @@ fn live_handle_hit(
                 .map(|h| Hit::SourceHandle(i, h))
                 .or_else(|| near(p, rotate_handle_pos(tf, &s)).then_some(Hit::SourceRotate(i)))
         }
-        Target::Me(i) => {
-            let m = mes.get(i).copied().flatten()?;
-            near(p, me_rotate_handle_pos(tf, (m.x, m.y), m.yaw_deg)).then_some(Hit::MeRotate(i))
+        Target::Listener(i) => {
+            let m = listeners.get(i).copied().flatten()?;
+            near(p, listener_rotate_handle_pos(tf, (m.x, m.y), m.yaw_deg))
+                .then_some(Hit::ListenerRotate(i))
         }
     }
 }
@@ -305,30 +311,31 @@ fn live_handle_hit(
 pub fn hit_test(
     tf: &Transform,
     shapes: &[Option<Shape>],
-    mes: &[Option<MeGeom>],
+    listeners: &[Option<ListenerGeom>],
     selected: Option<Target>,
     p: Pt,
 ) -> Option<Hit> {
-    let hover = hovered(tf, shapes, mes, p);
+    let hover = hovered(tf, shapes, listeners, p);
     for t in selected.into_iter().chain(hover) {
-        if let Some(hit) = live_handle_hit(tf, shapes, mes, t, p) {
+        if let Some(hit) = live_handle_hit(tf, shapes, listeners, t, p) {
             return Some(hit);
         }
     }
-    if let Some(i) = mes
+    if let Some(i) = listeners
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, m)| m.is_some_and(|m| in_rect(p, me_badge_rect(tf, (m.x, m.y)))))
+        .find(|(_, m)| m.is_some_and(|m| in_rect(p, listener_badge_rect(tf, (m.x, m.y)))))
         .map(|(i, _)| i)
     {
-        return Some(Hit::MeBadge(i));
+        return Some(Hit::ListenerBadge(i));
     }
-    mes.iter()
+    listeners
+        .iter()
         .enumerate()
         .rev()
-        .find(|(_, m)| m.is_some_and(|m| me_body_contains(tf, &m, p)))
-        .map(|(i, _)| Hit::Me(i))
+        .find(|(_, m)| m.is_some_and(|m| listener_body_contains(tf, &m, p)))
+        .map(|(i, _)| Hit::Listener(i))
         .or_else(|| {
             shapes
                 .iter()
@@ -546,8 +553,8 @@ mod tests {
         }
     }
 
-    fn me(x: f32, y: f32, yaw_deg: f32) -> Option<MeGeom> {
-        Some(MeGeom { x, y, yaw_deg })
+    fn listener(x: f32, y: f32, yaw_deg: f32) -> Option<ListenerGeom> {
+        Some(ListenerGeom { x, y, yaw_deg })
     }
 
     fn approx(a: f32, b: f32) -> bool {
@@ -594,48 +601,60 @@ mod tests {
     fn empty_space_hits_nothing() {
         let t = tf();
         let shapes = [Some(shape(0.0, 8.0, 2.0, 2.0))];
-        let mes = [me(0.0, -4.0, 0.0)];
+        let listeners = [listener(0.0, -4.0, 0.0)];
         assert_eq!(
-            hit_test(&t, &shapes, &mes, None, t.to_screen((8.0, 2.0))),
+            hit_test(&t, &shapes, &listeners, None, t.to_screen((8.0, 2.0))),
             None
         );
     }
 
     #[test]
-    fn me_body_wins_over_an_overlapping_source_body() {
+    fn listener_body_wins_over_an_overlapping_source_body() {
         let t = tf();
         let shapes = [Some(shape(0.0, 0.0, 8.0, 8.0))];
-        let mes = [me(0.0, 0.0, 0.0)];
+        let listeners = [listener(0.0, 0.0, 0.0)];
         let p = t.to_screen((0.0, 0.0));
-        assert_eq!(hit_test(&t, &shapes, &mes, None, p), Some(Hit::Me(0)));
+        assert_eq!(
+            hit_test(&t, &shapes, &listeners, None, p),
+            Some(Hit::Listener(0))
+        );
     }
 
     #[test]
-    fn me_hit_prefers_the_highest_slot() {
+    fn listener_hit_prefers_the_highest_slot() {
         let t = tf();
-        let c = me(0.0, -4.0, 0.0);
+        let c = listener(0.0, -4.0, 0.0);
         let p = t.to_screen((0.0, -4.0));
-        assert_eq!(hit_test(&t, &[], &[c, c, None], None, p), Some(Hit::Me(1)));
+        assert_eq!(
+            hit_test(&t, &[], &[c, c, None], None, p),
+            Some(Hit::Listener(1))
+        );
         assert_eq!(hit_test(&t, &[], &[None, None, None], None, p), None);
     }
 
     #[test]
     fn badge_is_hit_even_when_nothing_is_selected_or_hovered_elsewhere() {
         let t = tf();
-        let mes = [me(0.0, -4.0, 0.0)];
-        let (min, max) = me_badge_rect(&t, (0.0, -4.0));
+        let listeners = [listener(0.0, -4.0, 0.0)];
+        let (min, max) = listener_badge_rect(&t, (0.0, -4.0));
         let p = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
-        assert_eq!(hit_test(&t, &[], &mes, None, p), Some(Hit::MeBadge(0)));
+        assert_eq!(
+            hit_test(&t, &[], &listeners, None, p),
+            Some(Hit::ListenerBadge(0))
+        );
     }
 
     #[test]
     fn badge_wins_over_a_source_body_beneath_it() {
         let t = tf();
         let shapes = [Some(shape(0.0, -4.0, 12.0, 12.0))];
-        let mes = [me(0.0, -4.0, 0.0)];
-        let (min, max) = me_badge_rect(&t, (0.0, -4.0));
+        let listeners = [listener(0.0, -4.0, 0.0)];
+        let (min, max) = listener_badge_rect(&t, (0.0, -4.0));
         let p = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
-        assert_eq!(hit_test(&t, &shapes, &mes, None, p), Some(Hit::MeBadge(0)));
+        assert_eq!(
+            hit_test(&t, &shapes, &listeners, None, p),
+            Some(Hit::ListenerBadge(0))
+        );
     }
 
     #[test]
@@ -671,22 +690,25 @@ mod tests {
     }
 
     #[test]
-    fn me_rotate_handle_is_live_only_when_selected_or_hovered() {
+    fn listener_rotate_handle_is_live_only_when_selected_or_hovered() {
         let t = tf();
-        let mes = [me(0.0, -4.0, 0.0), me(8.0, 0.0, 0.0)];
-        let p = me_rotate_handle_pos(&t, (0.0, -4.0), 0.0);
+        let listeners = [listener(0.0, -4.0, 0.0), listener(8.0, 0.0, 0.0)];
+        let p = listener_rotate_handle_pos(&t, (0.0, -4.0), 0.0);
         assert_eq!(
-            hit_test(&t, &[], &mes, Some(Target::Me(1)), p),
-            Some(Hit::MeRotate(0)),
+            hit_test(&t, &[], &listeners, Some(Target::Listener(1)), p),
+            Some(Hit::ListenerRotate(0)),
             "hovering the handle region makes it live"
         );
-        assert_eq!(hovered(&t, &[], &mes, p), Some(Target::Me(0)));
+        assert_eq!(hovered(&t, &[], &listeners, p), Some(Target::Listener(0)));
         let far = (p.0, p.1 - 3.0 * HANDLE_RADIUS);
-        assert_eq!(hit_test(&t, &[], &mes, Some(Target::Me(0)), far), None);
+        assert_eq!(
+            hit_test(&t, &[], &listeners, Some(Target::Listener(0)), far),
+            None
+        );
     }
 
     #[test]
-    fn hovered_prefers_mes_over_sources_and_higher_indices() {
+    fn hovered_prefers_listeners_over_sources_and_higher_indices() {
         let t = tf();
         let shapes = [
             Some(shape(0.0, 0.0, 8.0, 8.0)),
@@ -695,8 +717,8 @@ mod tests {
         let p = t.to_screen((0.0, 0.0));
         assert_eq!(hovered(&t, &shapes, &[], p), Some(Target::Source(1)));
         assert_eq!(
-            hovered(&t, &shapes, &[me(0.0, 0.0, 0.0)], p),
-            Some(Target::Me(0))
+            hovered(&t, &shapes, &[listener(0.0, 0.0, 0.0)], p),
+            Some(Target::Listener(0))
         );
     }
 
@@ -708,9 +730,9 @@ mod tests {
         );
         assert_eq!(Hit::SourceRotate(1).target(), Target::Source(1));
         assert_eq!(Hit::Source(0).target(), Target::Source(0));
-        assert_eq!(Hit::MeRotate(1).target(), Target::Me(1));
-        assert_eq!(Hit::MeBadge(0).target(), Target::Me(0));
-        assert_eq!(Hit::Me(2).target(), Target::Me(2));
+        assert_eq!(Hit::ListenerRotate(1).target(), Target::Listener(1));
+        assert_eq!(Hit::ListenerBadge(0).target(), Target::Listener(0));
+        assert_eq!(Hit::Listener(2).target(), Target::Listener(2));
     }
 
     #[test]
@@ -767,30 +789,36 @@ mod tests {
     }
 
     #[test]
-    fn me_direction_follows_yaw_on_screen() {
+    fn listener_direction_follows_yaw_on_screen() {
         let t = tf();
         let c = t.to_screen((0.0, -4.0));
-        let east = me_rotate_handle_pos(&t, (0.0, -4.0), 90.0);
+        let east = listener_rotate_handle_pos(&t, (0.0, -4.0), 90.0);
         assert!(east.0 > c.0 && approx(east.1, c.1));
-        let north = me_rotate_handle_pos(&t, (0.0, -4.0), 0.0);
+        let north = listener_rotate_handle_pos(&t, (0.0, -4.0), 0.0);
         assert!(north.1 < c.1 && approx(north.0, c.0));
-        assert!(approx(c.1 - north.1, ME_RADII.0 + ROTATE_HANDLE_GAP));
-        let mark = me_mark_points(&t, (0.0, -4.0), 90.0);
+        assert!(approx(c.1 - north.1, LISTENER_RADII.0 + ROTATE_HANDLE_GAP));
+        let mark = listener_mark_points(&t, (0.0, -4.0), 90.0);
         assert!(mark.iter().all(|p| p.0 >= c.0));
-        assert!(approx(mark[2].0, c.0 + ME_RADII.0 + ME_MARK_LENGTH));
-        let mark = me_mark_points(&t, (0.0, -4.0), 0.0);
-        assert!(approx(mark[2].1, c.1 - ME_RADII.0 - ME_MARK_LENGTH));
-        assert!(approx(mark[1].0 - mark[0].0, 2.0 * ME_MARK_HALF_BASE));
+        assert!(approx(
+            mark[2].0,
+            c.0 + LISTENER_RADII.0 + LISTENER_MARK_LENGTH
+        ));
+        let mark = listener_mark_points(&t, (0.0, -4.0), 0.0);
+        assert!(approx(
+            mark[2].1,
+            c.1 - LISTENER_RADII.0 - LISTENER_MARK_LENGTH
+        ));
+        assert!(approx(mark[1].0 - mark[0].0, 2.0 * LISTENER_MARK_HALF_BASE));
     }
 
     #[test]
-    fn me_badge_is_centred_below_the_hexagon_and_ignores_yaw() {
+    fn listener_badge_is_centred_below_the_hexagon_and_ignores_yaw() {
         let t = tf();
         let c = t.to_screen((2.0, -4.0));
-        let (min, max) = me_badge_rect(&t, (2.0, -4.0));
+        let (min, max) = listener_badge_rect(&t, (2.0, -4.0));
         assert!(approx(max.0 - min.0, 28.0) && approx(max.1 - min.1, 16.0));
         assert!(approx((min.0 + max.0) * 0.5, c.0));
-        assert!(approx(min.1, c.1 + ME_RADII.1 + 4.0));
+        assert!(approx(min.1, c.1 + LISTENER_RADII.1 + 4.0));
     }
 
     #[test]

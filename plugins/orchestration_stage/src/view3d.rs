@@ -25,14 +25,14 @@ const LABEL_FONT_RANGE: (f32, f32) = (9.0, 14.0);
 fn xy_ranges(target: Target) -> ((f32, f32), (f32, f32)) {
     match target {
         Target::Source(_) => (SOURCE_X_RANGE, SOURCE_Y_RANGE),
-        Target::Me(_) => (LISTENER_X_RANGE, LISTENER_Y_RANGE),
+        Target::Listener(_) => (LISTENER_X_RANGE, LISTENER_Y_RANGE),
     }
 }
 
 fn xy_params(params: &StageParams, target: Target) -> [&FloatParam; 2] {
     match target {
         Target::Source(i) => [&params.sources[i].x, &params.sources[i].y],
-        Target::Me(k) => [&params.listeners[k].x, &params.listeners[k].y],
+        Target::Listener(k) => [&params.listeners[k].x, &params.listeners[k].y],
     }
 }
 
@@ -119,10 +119,10 @@ impl StageView {
         let rect = response.rect;
         self.cancel_drag_from_other_view(setter, params, ViewMode::ThreeD);
 
-        let (shapes, mes) = scene_slots(params);
+        let (shapes, listeners) = scene_slots(params);
         let source_z: Vec<f32> = params.sources.iter().map(|s| s.z.value()).collect();
-        let me_z: Vec<f32> = params.listeners.iter().map(|l| l.z.value()).collect();
-        self.drop_disabled_selection(&shapes, &mes);
+        let listener_z: Vec<f32> = params.listeners.iter().map(|l| l.z.value()).collect();
+        self.drop_disabled_selection(&shapes, &listeners);
 
         // The button state is checked directly: the pointer may be released outside the canvas
         // or the window, where the response would not report the end of the drag.
@@ -140,7 +140,7 @@ impl StageView {
         }
 
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &mes, &source_z, &me_z);
+        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
 
         let started_by = [PointerButton::Primary, PointerButton::Secondary]
             .into_iter()
@@ -175,7 +175,7 @@ impl StageView {
                 match scene::hit_test(&items, p) {
                     Some(Hit3d::Badge(k)) if button == PointerButton::Primary => {
                         toggle_binaural(setter, params, k);
-                        self.selected = Some(Target::Me(k));
+                        self.selected = Some(Target::Listener(k));
                     }
                     Some(hit) => self.selected = Some(hit.target()),
                     None => self.selected = None,
@@ -193,7 +193,7 @@ impl StageView {
 
         // Orbit, zoom and reset moved the camera: paint and hover-test the new frame.
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &mes, &source_z, &me_z);
+        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
 
         let hover = response
             .hover_pos()
@@ -256,7 +256,7 @@ fn paint_scene(
         let body: Vec<Pos2> = item.body.iter().copied().map(pos).collect();
         let fill = match item.target {
             Target::Source(_) => SOURCE_FILL,
-            Target::Me(_) => LISTENER_FILL,
+            Target::Listener(_) => LISTENER_FILL,
         };
         if body.len() >= 3 {
             let bottom = body.iter().map(|p| p.y).fold(f32::MIN, f32::max);
@@ -292,7 +292,7 @@ fn paint_labels(
     let centre = pos(item.centre);
     let text = match item.target {
         Target::Source(i) => format!("{}", i + 1),
-        Target::Me(k) => format!("ME {}", k + 1),
+        Target::Listener(k) => format!("Listener {}", k + 1),
     };
     painter.text(
         centre,
@@ -301,7 +301,7 @@ fn paint_labels(
         FontId::proportional(font),
         Color32::BLACK,
     );
-    let Target::Me(k) = item.target else {
+    let Target::Listener(k) = item.target else {
         return body_bottom;
     };
     if item.mark.len() >= 3 {

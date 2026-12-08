@@ -1,12 +1,12 @@
 //! Scene geometry of the 3D view without any GUI dependency: projected outlines, paint order
-//! and hit testing. Sources and MEs are horizontal discs at their own height.
+//! and hit testing. Sources and Listeners are horizontal discs at their own height.
 
 use crate::camera::{Projection, V3};
-use crate::stage_geom::{MeGeom, Pt, Shape, Target};
+use crate::stage_geom::{ListenerGeom, Pt, Shape, Target};
 use std::f32::consts::TAU;
 
-/// Circumradius (m) of the ME hexagon. Like the top view, the hexagon is not rotated by yaw.
-pub const ME_HEX_RADIUS: f32 = 0.75;
+/// Circumradius (m) of the Listener hexagon. Like the top view, the hexagon is not rotated by yaw.
+pub const LISTENER_HEX_RADIUS: f32 = 0.75;
 /// Pixel radius around an object's centre that always counts as the body, so far-away objects
 /// stay grabbable.
 pub const MIN_PICK_PX: f32 = 8.0;
@@ -29,15 +29,15 @@ pub struct Item {
     pub shadow: Vec<Pt>,
     /// Vertical line from the body down (or up) to the z = 0 plane.
     pub stem: Option<(Pt, Pt)>,
-    /// Facing mark of an ME; empty for sources.
+    /// Facing mark of a Listener; empty for sources.
     pub mark: Vec<Pt>,
-    /// Screen rect `(min, max)` of an ME's mode badge.
+    /// Screen rect `(min, max)` of a Listener's mode badge.
     pub badge: Option<(Pt, Pt)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit3d {
-    /// Mode badge of ME `k`.
+    /// Mode badge of Listener `k`.
     Badge(usize),
     Body(Target),
 }
@@ -45,7 +45,7 @@ pub enum Hit3d {
 impl Hit3d {
     pub fn target(self) -> Target {
         match self {
-            Hit3d::Badge(k) => Target::Me(k),
+            Hit3d::Badge(k) => Target::Listener(k),
             Hit3d::Body(t) => t,
         }
     }
@@ -68,26 +68,29 @@ fn ellipse_outline(shape: &Shape) -> Vec<(f32, f32)> {
         .collect()
 }
 
-fn hexagon_outline(m: &MeGeom) -> Vec<(f32, f32)> {
+fn hexagon_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
     (0..6)
         .map(|i| {
             let t = TAU * i as f32 / 6.0;
-            (m.x + ME_HEX_RADIUS * t.cos(), m.y + ME_HEX_RADIUS * t.sin())
+            (
+                m.x + LISTENER_HEX_RADIUS * t.cos(),
+                m.y + LISTENER_HEX_RADIUS * t.sin(),
+            )
         })
         .collect()
 }
 
 /// Distance from the hexagon centre to its outline in the direction `angle` (radians from +x).
 fn hexagon_radius_towards(angle: f32) -> f32 {
-    let apothem = ME_HEX_RADIUS * 30f32.to_radians().cos();
+    let apothem = LISTENER_HEX_RADIUS * 30f32.to_radians().cos();
     // Vertices sit at multiples of 60 degrees, so edge normals sit halfway between them.
     let rel = angle.to_degrees().rem_euclid(60.0) - 30.0;
     apothem / rel.to_radians().cos()
 }
 
-/// Triangle in the ME's plane: base on the hexagon outline along the facing direction, tip
+/// Triangle in the Listener's plane: base on the hexagon outline along the facing direction, tip
 /// pointing outwards.
-fn mark_outline(m: &MeGeom) -> Vec<(f32, f32)> {
+fn mark_outline(m: &ListenerGeom) -> Vec<(f32, f32)> {
     let (s, c) = m.yaw_deg.to_radians().sin_cos();
     let f = (s, c);
     let side = (-f.1, f.0);
@@ -146,15 +149,15 @@ fn build_item(
 }
 
 /// Every enabled object that is in front of the camera, sorted far to near by centre depth.
-/// Ties keep sources before MEs and lower indices before higher ones, so the later item is the
-/// nearer one, as in the top view. `source_z` and `me_z` hold the heights, indexed like the
+/// Ties keep sources before Listeners and lower indices before higher ones, so the later item is the
+/// nearer one, as in the top view. `source_z` and `listener_z` hold the heights, indexed like the
 /// shape slices.
 pub fn scene_items(
     proj: &Projection,
     shapes: &[Option<Shape>],
-    mes: &[Option<MeGeom>],
+    listeners: &[Option<ListenerGeom>],
     source_z: &[f32],
-    me_z: &[f32],
+    listener_z: &[f32],
 ) -> Vec<Item> {
     let sources = shapes.iter().enumerate().filter_map(|(i, s)| {
         let s = (*s)?;
@@ -166,12 +169,12 @@ pub fn scene_items(
             None,
         )
     });
-    let listeners = mes.iter().enumerate().filter_map(|(k, m)| {
+    let listeners = listeners.iter().enumerate().filter_map(|(k, m)| {
         let m = (*m)?;
         build_item(
             proj,
-            Target::Me(k),
-            [m.x, m.y, me_z[k]],
+            Target::Listener(k),
+            [m.x, m.y, listener_z[k]],
             &hexagon_outline(&m),
             Some(&mark_outline(&m)),
         )
@@ -204,7 +207,7 @@ fn in_rect(p: Pt, rect: (Pt, Pt)) -> bool {
 /// body or the pick radius around its centre.
 pub fn hit_test(items: &[Item], p: Pt) -> Option<Hit3d> {
     items.iter().rev().find_map(|item| {
-        if let (Some(rect), Target::Me(k)) = (item.badge, item.target) {
+        if let (Some(rect), Target::Listener(k)) = (item.badge, item.target) {
             if in_rect(p, rect) {
                 return Some(Hit3d::Badge(k));
             }
@@ -239,8 +242,8 @@ mod tests {
         })
     }
 
-    fn me(x: f32, y: f32) -> Option<MeGeom> {
-        Some(MeGeom { x, y, yaw_deg: 0.0 })
+    fn listener(x: f32, y: f32) -> Option<ListenerGeom> {
+        Some(ListenerGeom { x, y, yaw_deg: 0.0 })
     }
 
     #[test]
@@ -260,8 +263,8 @@ mod tests {
     #[test]
     fn badge_wins_over_its_own_body_and_near_bodies_win_over_far_badges() {
         let proj = Projection::new(camera(0.0, 30.0, 80.0), RECT);
-        let mes = [me(0.0, 0.0)];
-        let items = scene_items(&proj, &[], &mes, &[], &[0.0]);
+        let listeners = [listener(0.0, 0.0)];
+        let items = scene_items(&proj, &[], &listeners, &[], &[0.0]);
         let badge = items[0].badge.unwrap();
         let inside = ((badge.0 .0 + badge.1 .0) * 0.5, badge.0 .1 + 0.5);
         // The badge top lies inside the pick radius of the centre; the badge still wins.
@@ -269,11 +272,11 @@ mod tests {
         assert_eq!(hit_test(&items, inside), Some(Hit3d::Badge(0)));
         assert_eq!(
             hit_test(&items, items[0].centre),
-            Some(Hit3d::Body(Target::Me(0)))
+            Some(Hit3d::Body(Target::Listener(0)))
         );
 
         let proj = Projection::new(camera(0.0, 30.0, 40.0), RECT);
-        let items = scene_items(&proj, &[], &mes, &[], &[0.0]);
+        let items = scene_items(&proj, &[], &listeners, &[], &[0.0]);
         let badge = items[0].badge.unwrap();
         let badge_centre = (
             (badge.0 .0 + badge.1 .0) * 0.5,
@@ -284,7 +287,7 @@ mod tests {
         // A source nearer to the camera that covers the badge hides it.
         let (x, y) = proj.ray_plane_z(badge_centre, 0.0).unwrap();
         let shapes = [source(x, y, 3.0)];
-        let items = scene_items(&proj, &shapes, &mes, &[0.0], &[0.0]);
+        let items = scene_items(&proj, &shapes, &listeners, &[0.0], &[0.0]);
         assert_eq!(
             hit_test(&items, badge_centre),
             Some(Hit3d::Body(Target::Source(0)))
@@ -308,21 +311,21 @@ mod tests {
     fn objects_behind_the_camera_are_dropped() {
         let proj = Projection::new(camera(0.0, 0.0, 10.0), RECT);
         let shapes = [source(0.0, -20.0, 3.0), source(0.0, 0.0, 3.0)];
-        let items = scene_items(&proj, &shapes, &[me(0.0, -30.0)], &[0.0, 0.0], &[0.0]);
+        let items = scene_items(&proj, &shapes, &[listener(0.0, -30.0)], &[0.0, 0.0], &[0.0]);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].target, Target::Source(1));
     }
 
     #[test]
-    fn equal_depth_puts_mes_and_higher_indices_in_front() {
+    fn equal_depth_puts_listeners_and_higher_indices_in_front() {
         let proj = Projection::new(camera(0.0, 30.0, 40.0), RECT);
         let shapes = [source(-2.0, 0.0, 1.0), source(2.0, 0.0, 1.0)];
-        let mes = [me(-2.0, 0.0), me(2.0, 0.0)];
-        let items = scene_items(&proj, &shapes, &mes, &[0.0; 2], &[0.0; 2]);
+        let listeners = [listener(-2.0, 0.0), listener(2.0, 0.0)];
+        let items = scene_items(&proj, &shapes, &listeners, &[0.0; 2], &[0.0; 2]);
         let order: Vec<Target> = items.iter().map(|i| i.target).collect();
         let pos = |t| order.iter().position(|&o| o == t).unwrap();
-        assert!(pos(Target::Me(0)) > pos(Target::Source(0)));
-        assert!(pos(Target::Me(1)) > pos(Target::Source(1)));
+        assert!(pos(Target::Listener(0)) > pos(Target::Source(0)));
+        assert!(pos(Target::Listener(1)) > pos(Target::Source(1)));
     }
 
     #[test]
@@ -345,12 +348,12 @@ mod tests {
     #[test]
     fn facing_mark_points_along_the_yaw() {
         let proj = Projection::new(camera(0.0, 89.0, 40.0), RECT);
-        let mes = [Some(MeGeom {
+        let listeners = [Some(ListenerGeom {
             x: 0.0,
             y: 0.0,
             yaw_deg: 0.0,
         })];
-        let items = scene_items(&proj, &[], &mes, &[], &[0.0]);
+        let items = scene_items(&proj, &[], &listeners, &[], &[0.0]);
         let tip = items[0].mark[2];
         // Facing +y is up the screen in a nearly top-down view.
         assert!(tip.1 < items[0].centre.1);
@@ -359,9 +362,9 @@ mod tests {
 
     #[test]
     fn hexagon_reach_is_the_circumradius_at_vertices_and_the_apothem_at_edges() {
-        let apothem = ME_HEX_RADIUS * 30f32.to_radians().cos();
+        let apothem = LISTENER_HEX_RADIUS * 30f32.to_radians().cos();
         for deg in [0.0f32, 60.0, -120.0] {
-            assert!((hexagon_radius_towards(deg.to_radians()) - ME_HEX_RADIUS).abs() < 1e-5);
+            assert!((hexagon_radius_towards(deg.to_radians()) - LISTENER_HEX_RADIUS).abs() < 1e-5);
         }
         for deg in [30.0f32, 90.0, -150.0] {
             assert!((hexagon_radius_towards(deg.to_radians()) - apothem).abs() < 1e-5);

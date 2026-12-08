@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// Every source is an auxiliary (sidechain) input: Studio Pro does not let tracks route into an
 /// instrument's main input, and a main input would also pair with the main output so the host
-/// labels Me 1 as "Src 1".
+/// labels Listener 1 as "Src 1".
 const INPUT_NAMES: [&str; NUM_SOURCES] = [
     "Src 1", "Src 2", "Src 3", "Src 4", "Src 5", "Src 6", "Src 7", "Src 8", "Src 9", "Src 10",
     "Src 11", "Src 12", "Src 13", "Src 14", "Src 15", "Src 16", "Src 17", "Src 18", "Src 19",
@@ -70,9 +70,9 @@ impl Plugin for OrchestrationStage {
         names: PortNames {
             layout: None,
             main_input: None,
-            main_output: Some("Me 1"),
+            main_output: Some("Listener 1"),
             aux_inputs: &INPUT_NAMES,
-            aux_outputs: &["Me 2", "Me 3"],
+            aux_outputs: &["Listener 2", "Listener 3"],
         },
     }];
 
@@ -127,14 +127,14 @@ impl Plugin for OrchestrationStage {
         }
 
         let mut aux_out = aux.outputs.iter_mut();
-        let me2 = aux_out
+        let listener2 = aux_out
             .next()
             .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
-        let me3 = aux_out
+        let listener3 = aux_out
             .next()
             .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
-        let me1 = stereo_out(buffer.as_slice());
-        let mut outputs = [me1, me2, me3];
+        let listener1 = stereo_out(buffer.as_slice());
+        let mut outputs = [listener1, listener2, listener3];
         match &mut self.engine {
             Some((_, engine)) => {
                 engine.process(&self.params.to_scene(), &inputs, &mut outputs, samples)

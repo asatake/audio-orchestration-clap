@@ -6,7 +6,7 @@ use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
     SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
 };
-use crate::stage_geom::{self as geom, Handle, Hit, MeGeom, Pt, Shape, Target, Transform};
+use crate::stage_geom::{self as geom, Handle, Hit, ListenerGeom, Pt, Shape, Target, Transform};
 use egui::{
     epaint::PathStroke, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense,
     Stroke, Ui, Vec2,
@@ -96,16 +96,16 @@ pub(crate) fn source_shape(params: &StageParams, i: usize) -> Option<Shape> {
     })
 }
 
-pub(crate) fn listener_geom(params: &StageParams, i: usize) -> Option<MeGeom> {
+pub(crate) fn listener_geom(params: &StageParams, i: usize) -> Option<ListenerGeom> {
     let l = &params.listeners[i];
-    l.on.value().then(|| MeGeom {
+    l.on.value().then(|| ListenerGeom {
         x: l.x.value(),
         y: l.y.value(),
         yaw_deg: l.yaw.value(),
     })
 }
 
-pub(crate) fn scene_slots(params: &StageParams) -> (Vec<Option<Shape>>, Vec<Option<MeGeom>>) {
+pub(crate) fn scene_slots(params: &StageParams) -> (Vec<Option<Shape>>, Vec<Option<ListenerGeom>>) {
     (
         (0..params.sources.len())
             .map(|i| source_shape(params, i))
@@ -123,14 +123,14 @@ pub(crate) fn set(setter: &ParamSetter, param: &FloatParam, value: f32) {
 pub(crate) fn height_param(params: &StageParams, target: Target) -> &FloatParam {
     match target {
         Target::Source(i) => &params.sources[i].z,
-        Target::Me(k) => &params.listeners[k].z,
+        Target::Listener(k) => &params.listeners[k].z,
     }
 }
 
 pub(crate) fn height_range(target: Target) -> (f32, f32) {
     match target {
         Target::Source(_) => SOURCE_Z_RANGE,
-        Target::Me(_) => LISTENER_Z_RANGE,
+        Target::Listener(_) => LISTENER_Z_RANGE,
     }
 }
 
@@ -151,7 +151,7 @@ fn drag_params(params: &StageParams, drag: Drag) -> Vec<&FloatParam> {
         Drag::Height { target, .. } => vec![height_param(params, target)],
         Drag::Plane { target, .. } => match target {
             Target::Source(i) => vec![&params.sources[i].x, &params.sources[i].y],
-            Target::Me(k) => vec![&params.listeners[k].x, &params.listeners[k].y],
+            Target::Listener(k) => vec![&params.listeners[k].x, &params.listeners[k].y],
         },
         Drag::Orbit { .. } => Vec::new(),
     }
@@ -286,7 +286,7 @@ fn start_drag(
     match hit {
         Hit::SourceHandle(index, handle) => Some(Drag::Handle { index, handle }),
         Hit::SourceRotate(index) => Some(Drag::SourceYaw { index }),
-        Hit::MeRotate(index) => Some(Drag::ListenerYaw { index }),
+        Hit::ListenerRotate(index) => Some(Drag::ListenerYaw { index }),
         Hit::Source(index) => {
             let s = &params.sources[index];
             Some(Drag::Source {
@@ -294,14 +294,14 @@ fn start_drag(
                 grab: (world.0 - s.x.value(), world.1 - s.y.value()),
             })
         }
-        Hit::Me(index) => {
+        Hit::Listener(index) => {
             let l = &params.listeners[index];
             Some(Drag::Listener {
                 index,
                 grab: (world.0 - l.x.value(), world.1 - l.y.value()),
             })
         }
-        Hit::MeBadge(_) => None,
+        Hit::ListenerBadge(_) => None,
     }
 }
 
@@ -338,11 +338,11 @@ impl StageView {
     pub(crate) fn drop_disabled_selection(
         &mut self,
         shapes: &[Option<Shape>],
-        mes: &[Option<MeGeom>],
+        listeners: &[Option<ListenerGeom>],
     ) {
         let enabled = match self.selected {
             Some(Target::Source(i)) => shapes[i].is_some(),
-            Some(Target::Me(k)) => mes[k].is_some(),
+            Some(Target::Listener(k)) => listeners[k].is_some(),
             None => true,
         };
         if !enabled {
@@ -383,7 +383,7 @@ impl StageView {
     }
 
     /// Enables the lowest disabled source and places it near (0, 4), clear of other sources and
-    /// enabled MEs.
+    /// enabled Listeners.
     pub fn add_source(&mut self, setter: &ParamSetter, params: &StageParams) {
         let Some(i) = (0..params.sources.len()).find(|&i| !params.sources[i].on.value()) else {
             return;
@@ -425,8 +425,8 @@ impl StageView {
         let tf = Transform::fit((rect.left(), rect.top(), rect.width(), rect.height()));
         self.cancel_drag_from_other_view(setter, params, ViewMode::Top);
 
-        let (shapes, mes) = scene_slots(params);
-        self.drop_disabled_selection(&shapes, &mes);
+        let (shapes, listeners) = scene_slots(params);
+        self.drop_disabled_selection(&shapes, &listeners);
 
         // The button state is checked directly: the pointer may be released outside the canvas
         // or the window, where the response would not report the end of the drag.
@@ -442,7 +442,7 @@ impl StageView {
         if let (Some(button), None) = (started_by, self.drag) {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some(origin) = origin.map(pt) {
-                if let Some(hit) = geom::hit_test(&tf, &shapes, &mes, self.selected, origin) {
+                if let Some(hit) = geom::hit_test(&tf, &shapes, &listeners, self.selected, origin) {
                     self.selected = Some(hit.target());
                     if let Some(drag) = start_drag(hit, origin, &tf, params, button) {
                         self.begin_gesture(setter, params, drag, button, ViewMode::Top);
@@ -466,13 +466,13 @@ impl StageView {
             .find(|&b| response.clicked_by(b));
         if let Some(button) = clicked {
             if let Some(p) = response.interact_pointer_pos().map(pt) {
-                match geom::hit_test(&tf, &shapes, &mes, self.selected, p) {
-                    Some(Hit::MeBadge(k)) if button == PointerButton::Primary => {
+                match geom::hit_test(&tf, &shapes, &listeners, self.selected, p) {
+                    Some(Hit::ListenerBadge(k)) if button == PointerButton::Primary => {
                         let b = &params.listeners[k].binaural;
                         setter.begin_set_parameter(b);
                         setter.set_parameter(b, !b.value());
                         setter.end_set_parameter(b);
-                        self.selected = Some(Target::Me(k));
+                        self.selected = Some(Target::Listener(k));
                     }
                     hit => self.selected = hit.map(Hit::target),
                 }
@@ -485,8 +485,8 @@ impl StageView {
             .filter(|_| self.drag.is_none())
             .map(|p| {
                 (
-                    geom::hit_test(&tf, &shapes, &mes, self.selected, p),
-                    geom::hovered(&tf, &shapes, &mes, p),
+                    geom::hit_test(&tf, &shapes, &listeners, self.selected, p),
+                    geom::hovered(&tf, &shapes, &listeners, p),
                 )
             });
         let cursor = match (self.drag, hover) {
@@ -499,7 +499,7 @@ impl StageView {
                 Hit::SourceHandle(i, h) => {
                     shapes[i].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, h))
                 }
-                Hit::MeBadge(_) => CursorIcon::PointingHand,
+                Hit::ListenerBadge(_) => CursorIcon::PointingHand,
                 _ => CursorIcon::Grab,
             },
             _ => CursorIcon::Default,
@@ -518,7 +518,7 @@ impl StageView {
                 Drag::Handle { index, .. } | Drag::Source { index, .. } | Drag::SourceYaw { index },
             ) => Some(Target::Source(index)),
             Some(Drag::Listener { index, .. } | Drag::ListenerYaw { index }) => {
-                Some(Target::Me(index))
+                Some(Target::Listener(index))
             }
             _ => hovered,
         };
@@ -526,7 +526,7 @@ impl StageView {
             tf: &tf,
             params,
             shapes: &shapes,
-            mes: &mes,
+            listeners: &listeners,
             selected: self.selected,
             live,
             height_target,
@@ -541,7 +541,7 @@ struct PaintCtx<'a> {
     tf: &'a Transform,
     params: &'a StageParams,
     shapes: &'a [Option<Shape>],
-    mes: &'a [Option<MeGeom>],
+    listeners: &'a [Option<ListenerGeom>],
     selected: Option<Target>,
     /// Object whose handles are drawn besides the selected one.
     live: Option<Target>,
@@ -689,7 +689,7 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
             painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
         }
     }
-    for (k, m) in ctx.mes.iter().enumerate() {
+    for (k, m) in ctx.listeners.iter().enumerate() {
         let Some(m) = m else { continue };
         let z = params.listeners[k].z.value();
         if z != 0.0 {
@@ -757,9 +757,9 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         paint_rotate_circle(painter, rotate);
     }
 
-    for (k, m) in ctx.mes.iter().enumerate() {
+    for (k, m) in ctx.listeners.iter().enumerate() {
         let Some(m) = m else { continue };
-        let target = Target::Me(k);
+        let target = Target::Listener(k);
         let z = params.listeners[k].z.value();
         let centre_world = (m.x, m.y);
         let center = pos(tf.to_screen(centre_world));
@@ -774,11 +774,11 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         painter.text(
             center,
             Align2::CENTER_CENTER,
-            format!("ME {}", k + 1),
+            format!("Listener {}", k + 1),
             FontId::proportional(14.0),
             Color32::BLACK,
         );
-        let mark = geom::me_mark_points(tf, centre_world, m.yaw_deg).map(pos);
+        let mark = geom::listener_mark_points(tf, centre_world, m.yaw_deg).map(pos);
         painter.add(egui::Shape::convex_polygon(
             mark.to_vec(),
             MARK_FILL,
@@ -787,10 +787,14 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         if selected || ctx.live == Some(target) {
             paint_rotate_circle(
                 painter,
-                pos(geom::me_rotate_handle_pos(tf, centre_world, m.yaw_deg)),
+                pos(geom::listener_rotate_handle_pos(
+                    tf,
+                    centre_world,
+                    m.yaw_deg,
+                )),
             );
         }
-        let (min, max) = geom::me_badge_rect(tf, centre_world);
+        let (min, max) = geom::listener_badge_rect(tf, centre_world);
         let badge = Rect::from_min_max(pos(min), pos(max));
         paint_badge(painter, badge, params.listeners[k].binaural.value());
         if ctx.shows_height(target, z) {
@@ -841,7 +845,7 @@ fn resize_cursor(tf: &Transform, shape: &Shape, handle: Handle) -> CursorIcon {
 }
 
 fn hexagon_points(center: Pos2) -> Vec<Pos2> {
-    let (rx, ry) = geom::ME_RADII;
+    let (rx, ry) = geom::LISTENER_RADII;
     (0..6)
         .map(|i| {
             let t = TAU * i as f32 / 6.0;
