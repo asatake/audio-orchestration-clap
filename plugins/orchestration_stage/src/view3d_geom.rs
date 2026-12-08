@@ -2,6 +2,7 @@
 //! and hit testing. Sources are horns and Listeners are rings, both lying flat at their own height.
 
 use crate::camera::{Projection, V3};
+use crate::horn_mesh::{self, PaintFace, Perspective};
 use crate::stage_geom::{self as geom, ListenerGeom, Pt, Shape, Target, LISTENER_NAME_HEIGHT};
 use std::f32::consts::TAU;
 
@@ -27,18 +28,17 @@ pub struct Item {
     pub depth: f32,
     pub centre: Pt,
     pub z: f32,
-    /// Projected, near-clipped hull of a horn or ring of a Listener (convex).
+    /// Convex hull of the projected solid horn, or the projected ring of a Listener. It is what
+    /// selection outlines and hit testing use.
     pub body: Vec<Pt>,
     /// Same outline on the z = 0 plane; empty when `z` is 0.
     pub shadow: Vec<Pt>,
     /// Vertical line from the body down (or up) to the z = 0 plane.
     pub stem: Option<(Pt, Pt)>,
-    /// Horn cone bands then throat, projected and near-clipped; empty for Listeners.
-    pub pieces: Vec<Vec<Pt>>,
-    /// Closed horn outline; empty for Listeners.
-    pub outline: Vec<Pt>,
-    /// Mouth line of a horn.
-    pub lip: Option<(Pt, Pt)>,
+    /// Shaded faces of a horn, far to near; empty for Listeners.
+    pub faces: Vec<PaintFace>,
+    /// Closed rim of the horn's mouth; empty for Listeners.
+    pub mouth: Vec<Pt>,
     /// Centre of a horn's number badge, beyond the throat.
     pub number_at: Option<Pt>,
     /// Positions of the L and R letters, outside the mouth ends.
@@ -132,13 +132,13 @@ fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
     let centre = [s.x, s.y, z];
     let (screen, depth) = proj.project(centre)?;
     let horn = geom::horn(s);
-    let (body, shadow, stem) = body_shadow_stem(proj, centre, &horn.hull);
-    let lift = |q: &[Pt]| proj.clip_polygon(&at_height(q, z));
-    let pieces = horn
-        .bands
+    // The ground hull gives the shadow its shape; the body is the hull of the solid itself.
+    let (_, shadow, stem) = body_shadow_stem(proj, centre, &horn.hull);
+    let mesh = horn_mesh::horn_mesh(s, z);
+    let faces = horn_mesh::render(&mesh, &Perspective(proj));
+    let all: Vec<Pt> = faces
         .iter()
-        .chain(std::iter::once(&horn.throat))
-        .map(|q| lift(q))
+        .flat_map(|f| f.points.iter().copied())
         .collect();
     let end = |p: Pt| proj.project([p.0, p.1, z]).map(|(q, _)| q);
     let (left, right) = (geom::mouth_end(s, -1.0), geom::mouth_end(s, 1.0));
@@ -167,12 +167,11 @@ fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
         depth,
         centre: screen,
         z,
-        body,
+        body: horn_mesh::silhouette(&all),
         shadow,
         stem,
-        pieces,
-        outline: lift(&horn.outline),
-        lip: proj.clip_segment([left.0, left.1, z], [right.0, right.1, z]),
+        faces,
+        mouth: proj.clip_polygon(&mesh.mouth_ring),
         number_at,
         letters_at,
         mark: Vec::new(),
@@ -200,9 +199,8 @@ fn listener_item(proj: &Projection, k: usize, m: &ListenerGeom, z: f32) -> Optio
         body,
         shadow,
         stem,
-        pieces: Vec::new(),
-        outline: Vec::new(),
-        lip: None,
+        faces: Vec::new(),
+        mouth: Vec::new(),
         number_at: None,
         letters_at: None,
         mark,
@@ -388,7 +386,7 @@ mod tests {
             .collect();
         let expected = LISTENER_RADIUS_3D * proj.pixels_per_metre_at_origin();
         assert!(radii.iter().all(|r| (r - expected).abs() < 0.05 * expected));
-        assert!(item.pieces.is_empty() && item.outline.is_empty());
+        assert!(item.faces.is_empty() && item.mouth.is_empty());
     }
 
     #[test]
@@ -427,8 +425,7 @@ mod tests {
         // of the mouth.
         assert_eq!(hit_test(&items, screen(1.9, 2.9)), None);
         assert_eq!(hit_test(&items, screen(0.0, -1.5)), None);
-        assert_eq!(items[0].pieces.len(), 5);
-        assert!(items[0].lip.is_some() && !items[0].outline.is_empty());
+        assert!(!items[0].faces.is_empty() && items[0].mouth.len() >= 3);
     }
 
     #[test]

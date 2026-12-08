@@ -35,9 +35,9 @@ pub const LISTENER_NAME_FONT: f32 = 11.0;
 pub const LISTENER_BADGE_SIZE: Pt = (34.0, 20.0);
 const LISTENER_BADGE_GAP: f32 = 4.0;
 /// Share of the horn depth taken by the flaring cone; the rest is the straight throat.
-const HORN_CONE_SHARE: f32 = 0.75;
+pub const HORN_CONE_SHARE: f32 = 0.75;
 /// Throat half-width relative to the smaller of the mouth width and twice the depth.
-const HORN_THROAT_RATIO: f32 = 0.2;
+pub const HORN_THROAT_RATIO: f32 = 0.2;
 /// Minimum spacing (m) between a newly placed source and existing ones.
 const PLACE_SPACING: f32 = 1.5;
 
@@ -184,15 +184,10 @@ fn local_to_world(shape: &Shape, a: f32, b: f32) -> Pt {
     (shape.x + c * a + s * b, shape.y - s * a + c * b)
 }
 
-/// The horn of a source in world coordinates. The convex `hull` encloses everything and serves
-/// hit testing, shadows and clipping; the other parts are what gets painted.
+/// The horn of a source seen from above, in world coordinates. The convex `hull` encloses
+/// everything and serves hit testing and shadows; the `outline` follows the flare.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Horn {
-    /// Flared cone as four convex trapezoids, from the mouth towards the throat. Each is
-    /// `[left near mouth, right near mouth, right near throat, left near throat]`.
-    pub bands: [[Pt; 4]; 4],
-    /// Straight throat rectangle behind the cone.
-    pub throat: [Pt; 4],
     /// `[L, R, throat right, throat left]`.
     pub hull: [Pt; 4],
     /// Closed outline: L, left flare, throat back edge, right flare, R.
@@ -207,17 +202,11 @@ pub fn horn(shape: &Shape) -> Horn {
     let flare = |s: f32| (t + (half - t) * (1.0 - s) * (1.0 - s), cone * s);
     let at = |a: f32, b: f32| local_to_world(shape, a, b);
     let steps = [0.0, 0.25, 0.5, 0.75, 1.0].map(flare);
-    let bands = std::array::from_fn(|i| {
-        let ((h0, b0), (h1, b1)) = (steps[i], steps[i + 1]);
-        [at(-h0, b0), at(h0, b0), at(h1, b1), at(-h1, b1)]
-    });
     let mut outline: Vec<Pt> = steps.iter().map(|&(h, b)| at(-h, b)).collect();
     outline.push(at(-t, shape.d));
     outline.push(at(t, shape.d));
     outline.extend(steps.iter().rev().map(|&(h, b)| at(h, b)));
     Horn {
-        bands,
-        throat: [at(-t, cone), at(t, cone), at(t, shape.d), at(-t, shape.d)],
         hull: [
             at(-half, 0.0),
             at(half, 0.0),
@@ -935,28 +924,19 @@ mod tests {
     }
 
     #[test]
-    fn horn_proportions_flare_from_the_throat_to_the_mouth() {
+    fn horn_outline_flares_from_the_throat_to_the_mouth() {
         let s = rotated(0.0, 0.0, 6.0, 4.0, 0.0);
         let h = horn(&s);
         let t = 0.2 * 6.0f32.min(8.0);
-        // The first band starts at the full mouth width, the last one ends at the throat width.
-        assert!(approx_pt(h.bands[0][0], (-3.0, 0.0)));
-        assert!(approx_pt(h.bands[0][1], (3.0, 0.0)));
-        assert!(approx_pt(h.bands[3][2], (t, 3.0)));
-        assert!(approx_pt(h.bands[3][3], (-t, 3.0)));
-        assert!(approx_pt(h.throat[0], (-t, 3.0)));
-        assert!(approx_pt(h.throat[2], (t, 4.0)));
         assert!(approx_pt(h.hull[2], (t, 4.0)));
         assert!(approx_pt(h.hull[3], (-t, 4.0)));
-        // Bands are contiguous and their half-widths shrink monotonically.
-        for i in 0..3 {
-            assert_eq!(h.bands[i][2], h.bands[i + 1][1]);
-            assert_eq!(h.bands[i][3], h.bands[i + 1][0]);
-            assert!(h.bands[i][1].0 > h.bands[i + 1][1].0);
-        }
-        // The outline is closed by its caller: it starts at L and ends at R.
+        // The outline starts at L, ends at R and narrows monotonically towards the throat.
         assert_eq!(h.outline.first(), Some(&(-3.0, 0.0)));
         assert_eq!(h.outline.last(), Some(&(3.0, 0.0)));
+        assert_eq!(h.outline.len(), 12);
+        let left: Vec<Pt> = h.outline[..5].to_vec();
+        assert!(left.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+        assert!(approx_pt(left[4], (-t, 3.0)));
         // A shallow horn keeps the throat narrow relative to its depth.
         let flat = horn(&rotated(0.0, 0.0, 6.0, 0.5, 0.0));
         assert!(approx_pt(flat.hull[2], (0.2, 0.5)));

@@ -2,6 +2,7 @@
 //! parameter gestures and paints the result.
 
 use crate::camera::Camera;
+use crate::horn_mesh::{self, FaceKind, PaintFace};
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
     SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
@@ -15,14 +16,12 @@ use nice_plug::prelude::*;
 use std::f32::consts::TAU;
 
 pub(crate) const SELECTION: Color32 = Color32::from_rgb(0xff, 0x8c, 0x00);
-/// Fills of the four cone bands from the mouth towards the throat, then the throat rectangle.
-const HORN_FILLS: [Color32; 5] = [
-    Color32::from_rgb(0xf6, 0xc7, 0x5a),
-    Color32::from_rgb(0xe9, 0xb0, 0x48),
-    Color32::from_rgb(0xd9, 0x9a, 0x37),
-    Color32::from_rgb(0xc4, 0x86, 0x2b),
-    Color32::from_rgb(0x9c, 0x6a, 0x1f),
-];
+/// Base colours of the horn before shading, and the fixed colours of its inner surfaces.
+const HORN_OUTER: Color32 = Color32::from_rgb(0xf2, 0xb8, 0x4a);
+const HORN_THROAT: Color32 = Color32::from_rgb(0xa8, 0x70, 0x1e);
+const HORN_CAP: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x18);
+const HORN_INNER_CONE: Color32 = Color32::from_rgb(0x5a, 0x3a, 0x10);
+const HORN_INNER_THROAT: Color32 = Color32::from_rgb(0x3e, 0x28, 0x08);
 const HORN_LIP: Color32 = Color32::from_rgb(0xfd, 0xe9, 0xb0);
 const HORN_LETTER: Color32 = Color32::from_rgb(0xf3, 0xd7, 0x9a);
 const HORN_NUMBER: Color32 = Color32::from_rgb(0xf6, 0xc7, 0x5a);
@@ -593,34 +592,59 @@ fn paint_outline(painter: &egui::Painter, points: &[Pos2], stroke: Stroke, dashe
     }
 }
 
-/// Paints a horn from its screen-space parts: the four cone bands and the throat in
-/// `pieces`, the lip line along the mouth, and the outline.
+fn shaded(color: Color32, shade: f32) -> Color32 {
+    let scale = |c: u8| (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
+}
+
+fn face_color(face: &PaintFace) -> Color32 {
+    match (face.inside, face.kind) {
+        (true, FaceKind::Outer) => HORN_INNER_CONE,
+        (true, _) => HORN_INNER_THROAT,
+        (false, FaceKind::Outer) => shaded(HORN_OUTER, face.shade),
+        (false, FaceKind::Throat) => shaded(HORN_THROAT, face.shade),
+        (false, FaceKind::Cap) => shaded(HORN_CAP, face.shade),
+    }
+}
+
+/// Paints a shaded horn: all faces as one mesh, the rim of the mouth, and the silhouette.
+/// One mesh because adjacent anti-aliased polygons would leave hairline seams between faces;
+/// the silhouette stroke then smooths the mesh's aliased edge.
 pub(crate) fn paint_horn(
     painter: &egui::Painter,
-    pieces: &[Vec<Pos2>],
-    lip: Option<[Pos2; 2]>,
-    outline: &[Pos2],
+    faces: &[PaintFace],
+    mouth: &[Pos2],
+    silhouette: &[Pos2],
     selected: bool,
     dashed: bool,
 ) {
-    for (points, fill) in pieces.iter().zip(HORN_FILLS) {
-        if points.len() >= 3 {
-            painter.add(egui::Shape::convex_polygon(
-                points.clone(),
-                fill,
-                PathStroke::NONE,
-            ));
+    let mut mesh = egui::epaint::Mesh::default();
+    for face in faces {
+        let color = face_color(face);
+        let first = mesh.vertices.len() as u32;
+        for &p in &face.points {
+            mesh.colored_vertex(pos(p), color);
+        }
+        for i in 1..face.points.len() as u32 - 1 {
+            mesh.add_triangle(first, first + i, first + i + 1);
         }
     }
-    if let Some(lip) = lip {
-        painter.line_segment(lip, Stroke::new(2.0, HORN_LIP));
+    painter.add(egui::Shape::mesh(mesh));
+    if mouth.len() >= 2 {
+        painter.add(egui::Shape::closed_line(
+            mouth.to_vec(),
+            Stroke::new(2.0, HORN_LIP),
+        ));
     }
-    let stroke = if selected {
-        Stroke::new(2.5, SELECTION)
-    } else {
-        Stroke::new(1.0, Color32::from_black_alpha(90))
-    };
-    paint_outline(painter, outline, stroke, dashed);
+    paint_outline(
+        painter,
+        silhouette,
+        Stroke::new(1.0, Color32::from_black_alpha(110)),
+        dashed,
+    );
+    if selected {
+        paint_outline(painter, silhouette, Stroke::new(2.5, SELECTION), dashed);
+    }
 }
 
 /// Boxed source number centred on `anchor`; returns its rectangle.
@@ -749,24 +773,27 @@ fn circle_points(centre: Pos2, radius: f32) -> Vec<Pos2> {
         .collect()
 }
 
-/// A source's horn mapped to screen pixels.
+/// A source's horn seen from above, mapped to screen pixels.
 struct SourceScreen {
-    pieces: Vec<Vec<Pos2>>,
+    faces: Vec<PaintFace>,
+    mouth: Vec<Pos2>,
     hull: Vec<Pos2>,
     outline: Vec<Pos2>,
 }
 
-fn source_screen(tf: &Transform, shape: &Shape) -> SourceScreen {
+fn source_screen(tf: &Transform, shape: &Shape, z: f32) -> SourceScreen {
     let horn = geom::horn(shape);
+    let mesh = horn_mesh::horn_mesh(shape, z);
     let map = |p: &Pt| pos(tf.to_screen(*p));
     SourceScreen {
-        pieces: horn
-            .bands
+        faces: horn_mesh::render(&mesh, &horn_mesh::Top(*tf)),
+        mouth: mesh
+            .mouth_ring
             .iter()
-            .chain(std::iter::once(&horn.throat))
-            .map(|q| q.iter().map(map).collect())
+            .map(|p| pos(tf.to_screen((p[0], p[1]))))
             .collect(),
         hull: horn.hull.iter().map(map).collect(),
+        // The outline follows the flare, which the convex hull would cut across.
         outline: horn.outline.iter().map(map).collect(),
     }
 }
@@ -781,7 +808,11 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
     let screens: Vec<Option<SourceScreen>> = ctx
         .shapes
         .iter()
-        .map(|s| s.as_ref().map(|s| source_screen(tf, s)))
+        .enumerate()
+        .map(|(i, s)| {
+            s.as_ref()
+                .map(|s| source_screen(tf, s, params.sources[i].z.value()))
+        })
         .collect();
 
     for (i, shape) in ctx.shapes.iter().enumerate() {
@@ -826,8 +857,8 @@ fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
         let (left, right) = (end(-1.0), end(1.0));
         paint_horn(
             painter,
-            &screen.pieces,
-            Some([left, right]),
+            &screen.faces,
+            &screen.mouth,
             &screen.outline,
             selected,
             z < 0.0,

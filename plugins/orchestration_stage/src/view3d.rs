@@ -312,13 +312,11 @@ fn paint_source(
     background: Color32,
     selected: bool,
 ) -> f32 {
-    let pieces: Vec<Vec<Pos2>> = item.pieces.iter().map(|p| screen_points(p)).collect();
-    let lip = item.lip.map(|(a, b)| [pos(a), pos(b)]);
     paint_horn(
         painter,
-        &pieces,
-        lip,
-        &screen_points(&item.outline),
+        &item.faces,
+        &screen_points(&item.mouth),
+        &screen_points(&item.body),
         selected,
         item.z < 0.0,
     );
