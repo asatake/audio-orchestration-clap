@@ -22,6 +22,7 @@ fn scene(blocks_elapsed: usize, rotate: bool) -> Scene {
             z: 3.0 * (i % 5) as f32 - 6.0,
             w: 2.0,
             yaw_deg: 20.0 * i as f32,
+            dir: 1.0,
             ..Source::default()
         };
     }

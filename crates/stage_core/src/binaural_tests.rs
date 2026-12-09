@@ -27,6 +27,7 @@ fn render(scene: &Scene, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
     let targets = compute_binaural(scene);
     let mut out_l = Vec::new();
     let mut out_r = Vec::new();
+    let silence = [[[0.0; BLOCK]; 2]; NUM_SOURCES];
     for (l, r) in left
         .as_chunks::<BLOCK>()
         .0
@@ -37,7 +38,7 @@ fn render(scene: &Scene, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
         input[0][0].copy_from_slice(l);
         input[0][1].copy_from_slice(r);
         let mut output = [[[0.0; BLOCK]; 2]; NUM_LISTENERS];
-        renderer.render_block(&targets, &input, &mut output);
+        renderer.render_block(&targets, &input, [&silence, &silence], &mut output);
         out_l.extend_from_slice(&output[0][0]);
         out_r.extend_from_slice(&output[0][1]);
     }

@@ -1,3 +1,4 @@
+use crate::directivity::Shelf;
 use std::f32::consts::FRAC_PI_2;
 
 pub const NUM_SOURCES: usize = 32;
@@ -22,6 +23,9 @@ pub struct Source {
     /// and the mouth facing -y.
     pub yaw_deg: f32,
     pub gain_db: f32,
+    /// Directivity in 0..=1: how strongly high frequencies drop for listeners off the horn's
+    /// axis. 0 radiates equally in every direction.
+    pub dir: f32,
 }
 
 impl Default for Source {
@@ -35,6 +39,7 @@ impl Default for Source {
             d: 1.5,
             yaw_deg: 0.0,
             gain_db: 0.0,
+            dir: 0.0,
         }
     }
 }
@@ -71,6 +76,21 @@ impl Default for Scene {
 
 /// `[source][listener][input channel][output channel]`
 pub type GainMatrix = [[[[f32; 2]; 2]; NUM_LISTENERS]; NUM_SOURCES];
+
+/// Stereo gains for an input `x` and its directivity-filtered versions `x1` and `x2` (see
+/// `directivity`): the output is `direct·x + high1·x1 + high2·x2`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StereoGains {
+    pub direct: GainMatrix,
+    pub high1: GainMatrix,
+    pub high2: GainMatrix,
+}
+
+pub(crate) const ZERO_GAINS: StereoGains = StereoGains {
+    direct: ZERO_MATRIX,
+    high1: ZERO_MATRIX,
+    high2: ZERO_MATRIX,
+};
 
 pub(crate) const ZERO_MATRIX: GainMatrix = [[[[0.0; 2]; 2]; NUM_LISTENERS]; NUM_SOURCES];
 
@@ -125,14 +145,14 @@ fn geometry(src: &Source, lis: &Listener, master: f32) -> Geometry {
 }
 
 /// Stereo gains. Listeners in binaural mode get zeros here; `compute_binaural` covers them.
-pub fn compute_gains(scene: &Scene) -> GainMatrix {
-    let mut m = ZERO_MATRIX;
+pub fn compute_gains(scene: &Scene) -> StereoGains {
+    let mut m = ZERO_GAINS;
     let master = db_to_gain(scene.master_gain_db);
-    for (src, row) in scene.sources.iter().zip(m.iter_mut()) {
+    for (s, src) in scene.sources.iter().enumerate() {
         if !src.on {
             continue;
         }
-        for (lis, cell) in scene.listeners.iter().zip(row.iter_mut()) {
+        for (l, lis) in scene.listeners.iter().enumerate() {
             if !lis.on || lis.binaural {
                 continue;
             }
@@ -140,8 +160,17 @@ pub fn compute_gains(scene: &Scene) -> GainMatrix {
             let azimuth = |[right, forward, _]: [f32; 3]| fold(right.atan2(forward));
             let (ll, lr) = pan(azimuth(geo.endpoints[0]));
             let (rl, rr) = pan(azimuth(geo.endpoints[1]));
-            cell[0] = [geo.gain * ll, geo.gain * lr];
-            cell[1] = [geo.gain * rl, geo.gain * rr];
+            let direct = [
+                [geo.gain * ll, geo.gain * lr],
+                [geo.gain * rl, geo.gain * rr],
+            ];
+            m.direct[s][l] = direct;
+            let shelf = Shelf::between(src, lis);
+            if !shelf.is_flat() {
+                let scaled = |k: f32| direct.map(|ch| ch.map(|g| g * k));
+                m.high1[s][l] = scaled(shelf.c1);
+                m.high2[s][l] = scaled(shelf.c2);
+            }
         }
     }
     m
@@ -154,6 +183,7 @@ pub struct BinauralCell {
     /// `(azimuth, elevation)` in degrees of input L's and input R's endpoints, in the
     /// convention of `HrtfSet` (azimuth clockwise, 90 = right).
     pub dirs: [(f32, f32); 2],
+    pub shelf: Shelf,
 }
 
 /// `[source][listener]`; `None` unless the source and listener are on and the listener is
@@ -181,6 +211,7 @@ pub fn compute_binaural(scene: &Scene) -> BinauralTargets {
             *cell = Some(BinauralCell {
                 gain: geo.gain,
                 dirs: [dir(geo.endpoints[0]), dir(geo.endpoints[1])],
+                shelf: Shelf::between(src, lis),
             });
         }
     }
@@ -205,7 +236,7 @@ mod tests {
     }
 
     fn gains(src: Source) -> [[f32; 2]; 2] {
-        compute_gains(&scene_with(src))[0][0]
+        compute_gains(&scene_with(src)).direct[0][0]
     }
 
     /// Output (left, right) for a mono signal feeding both input channels.
@@ -321,11 +352,11 @@ mod tests {
         };
         let mut scene = scene_with(src);
         scene.sources[0].on = false;
-        assert_eq!(compute_gains(&scene)[0][0], [[0.0; 2]; 2]);
+        assert_eq!(compute_gains(&scene).direct[0][0], [[0.0; 2]; 2]);
 
         let mut scene = scene_with(src);
         scene.listeners[0].on = false;
-        assert_eq!(compute_gains(&scene)[0][0], [[0.0; 2]; 2]);
+        assert_eq!(compute_gains(&scene).direct[0][0], [[0.0; 2]; 2]);
     }
 
     #[test]
@@ -344,7 +375,7 @@ mod tests {
 
         let mut scene = scene_with(src);
         scene.master_gain_db = -12.0;
-        let g = compute_gains(&scene)[0][0];
+        let g = compute_gains(&scene).direct[0][0];
         assert!((g[0][0] / base[0][0] - db_to_gain(-12.0)).abs() < 1e-5);
     }
 
@@ -357,7 +388,7 @@ mod tests {
         // A listener to the right of the source hears it on the left.
         scene.listeners[0].x = 6.0;
         scene.listeners[0].y = -4.0;
-        let (l, r) = mono_out(compute_gains(&scene)[0][0]);
+        let (l, r) = mono_out(compute_gains(&scene).direct[0][0]);
         assert!(l > r);
     }
 
@@ -425,7 +456,7 @@ mod tests {
             ..Source::default()
         });
         scene.listeners[0].binaural = true;
-        assert_eq!(compute_gains(&scene)[0][0], [[0.0; 2]; 2]);
+        assert_eq!(compute_gains(&scene).direct[0][0], [[0.0; 2]; 2]);
         let targets = compute_binaural(&scene);
         assert!(targets[0][0].is_some());
         assert!(targets[0][1].is_none());
@@ -433,7 +464,7 @@ mod tests {
 
         scene.listeners[0].binaural = false;
         assert!(compute_binaural(&scene)[0][0].is_none());
-        assert_ne!(compute_gains(&scene)[0][0], [[0.0; 2]; 2]);
+        assert_ne!(compute_gains(&scene).direct[0][0], [[0.0; 2]; 2]);
     }
 
     #[test]
@@ -510,7 +541,7 @@ mod tests {
         let mut s = Scene::default();
         s.sources[0] = Source { on: true, ..src };
         s.listeners[0] = Listener { on: true, ..lis };
-        compute_gains(&s)[0][0]
+        compute_gains(&s).direct[0][0]
     }
 
     /// Rotates a world point clockwise (seen from above) about the origin.
