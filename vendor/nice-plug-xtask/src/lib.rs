@@ -749,6 +749,7 @@ pub fn maybe_create_macos_bundle_metadata(
         BundleType::Plugin => "BNDL",
         BundleType::Binary => "APPL",
     };
+    let version = bundle_version(package)?;
 
     // TODO: May want to add bundler.toml fields for the identifier, version and signature at some
     //       point.
@@ -779,9 +780,9 @@ pub fn maybe_create_macos_bundle_metadata(
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>{version}</string>
     <key>CFBundleVersion</key>
-    <string>1.0.0</string>
+    <string>{version}</string>
     <key>NSHumanReadableCopyright</key>
     <string></string>
     <key>NSHighResolutionCapable</key>
@@ -793,6 +794,23 @@ pub fn maybe_create_macos_bundle_metadata(
     .context("Could not create Info.plist file")?;
 
     Ok(())
+}
+
+/// The package's version as `major.minor.patch`. macOS expects bundle versions to be period-separated
+/// integers, so a pre-release suffix such as `-rc.1` is dropped.
+fn bundle_version(package: &str) -> Result<String> {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .manifest_path("./Cargo.toml")
+        .no_deps()
+        .exec()
+        .context("Could not parse `cargo-metadata`")?;
+    let version = &metadata
+        .packages
+        .iter()
+        .find(|p| p.name.as_str() == package)
+        .with_context(|| format!("Package '{package}' not found in the workspace"))?
+        .version;
+    Ok(format!("{}.{}.{}", version.major, version.minor, version.patch))
 }
 
 /// If compiling for macOS, try to self-sign the bundle at the given path. This shouldn't be
