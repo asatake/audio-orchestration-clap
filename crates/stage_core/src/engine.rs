@@ -1,4 +1,5 @@
 use crate::binaural::BinauralRenderer;
+use crate::directivity::{Bands, HighPass};
 use crate::hrtf_bank::HrtfBank;
 use crate::mixer::Mixer;
 use crate::scene::{compute_binaural, compute_gains, Scene, NUM_LISTENERS, NUM_SOURCES};
@@ -17,6 +18,9 @@ pub struct Engine {
     mixer: Mixer,
     binaural: BinauralRenderer,
     input: Box<Fifo<NUM_SOURCES>>,
+    high_pass: HighPass,
+    /// The block's input passed through the directivity high-pass once and twice.
+    high: Box<[Bands; 2]>,
     output: Box<Fifo<NUM_LISTENERS>>,
     /// Write position inside the current internal block; also the read position of the output
     /// FIFO, which holds the previous block's result.
@@ -32,8 +36,10 @@ impl Engine {
         let delay = bank.pre_delay();
         Self {
             mixer: Mixer::new(),
+            high_pass: HighPass::new(bank.sample_rate()),
             binaural: BinauralRenderer::new(bank),
             input: Box::new([[[0.0; BLOCK]; 2]; NUM_SOURCES]),
+            high: Box::new([[[[0.0; BLOCK]; 2]; NUM_SOURCES]; 2]),
             output: Box::new([[[0.0; BLOCK]; 2]; NUM_LISTENERS]),
             pos: 0,
             stereo_delay: std::array::from_fn(|_| [vec![0.0; delay], vec![0.0; delay]]),
@@ -49,6 +55,12 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.input.iter_mut().flatten().for_each(|c| c.fill(0.0));
+        self.high
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .for_each(|c| c.fill(0.0));
+        self.high_pass.reset();
         self.output.iter_mut().flatten().for_each(|c| c.fill(0.0));
         self.pos = 0;
         self.stereo_delay
@@ -113,19 +125,34 @@ impl Engine {
     /// binaural renderer adds to it.
     fn render_block(&mut self, scene: &Scene) {
         self.mixer.set_target(&compute_gains(scene));
-        let inputs: [[&[f32]; 2]; NUM_SOURCES] =
-            std::array::from_fn(|s| [&self.input[s][0][..], &self.input[s][1][..]]);
+        let [high1, high2] = &mut *self.high;
+        let wanted = std::array::from_fn(|s| {
+            let src = &scene.sources[s];
+            src.on && src.dir > 0.0
+        });
+        self.high_pass.process(&wanted, &self.input, high1, high2);
+        let inputs = slices(&self.input);
+        let (high1_in, high2_in) = (slices(high1), slices(high2));
         let [[a0, a1], [b0, b1], [c0, c1]] = &mut *self.output;
         let mut outputs = [
             [&mut a0[..], &mut a1[..]],
             [&mut b0[..], &mut b1[..]],
             [&mut c0[..], &mut c1[..]],
         ];
-        self.mixer.process(&inputs, &mut outputs, BLOCK);
+        self.mixer
+            .process(&inputs, &high1_in, &high2_in, &mut outputs, BLOCK);
         self.delay_stereo();
-        self.binaural
-            .render_block(&compute_binaural(scene), &self.input, &mut self.output);
+        self.binaural.render_block(
+            &compute_binaural(scene),
+            &self.input,
+            [&self.high[0], &self.high[1]],
+            &mut self.output,
+        );
     }
+}
+
+fn slices(bands: &Bands) -> [[&[f32]; 2]; NUM_SOURCES] {
+    std::array::from_fn(|s| [&bands[s][0][..], &bands[s][1][..]])
 }
 
 impl Engine {
@@ -213,7 +240,7 @@ mod tests {
     fn impulse_emerges_exactly_one_latency_later() {
         let lat = new_engine().latency_samples() as usize;
         let scene = scene();
-        let gains = compute_gains(&scene);
+        let gains = compute_gains(&scene).direct;
         let mut impulse = vec![0.0f32; 3 * BLOCK];
         impulse[10] = 1.0;
         let silence = vec![0.0f32; impulse.len()];
@@ -264,7 +291,7 @@ mod tests {
             [&mut e2[..], &mut e3[..]],
             [&mut e4[..], &mut e5[..]],
         ];
-        mixer.process(&inputs, &mut outs, LEN);
+        mixer.process(&inputs, &[], &[], &mut outs, LEN);
 
         for (got, want) in out.iter().zip(&expected) {
             assert!(got[..lat].iter().all(|&v| v == 0.0));
@@ -293,7 +320,7 @@ mod tests {
         engine.reset();
         let inputs = [[&short[..], &short[..]]];
         let out = run(&mut engine, &scene, &inputs, LEN, 200, 0.0);
-        let gains = compute_gains(&scene);
+        let gains = compute_gains(&scene).direct;
         let expected = gains[0][0][0][0] + gains[0][0][1][0];
         assert_eq!(out[0][lat], expected);
         assert_eq!(out[0][lat + 49], expected);

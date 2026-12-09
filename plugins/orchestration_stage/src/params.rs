@@ -57,6 +57,8 @@ pub struct SourceParams {
     pub yaw: FloatParam,
     #[id = "sgain"]
     pub gain: FloatParam,
+    #[id = "sdir"]
+    pub directivity: FloatParam,
 }
 
 impl SourceParams {
@@ -85,6 +87,10 @@ impl SourceParams {
             gain: FloatParam::new("Gain", 0.0, linear(GAIN_DB_RANGE))
                 .with_unit(" dB")
                 .with_step_size(0.1),
+            directivity: FloatParam::new("Directivity", 0.0, linear((0.0, 1.0)))
+                .with_unit(" %")
+                .with_value_to_string(formatters::v2s_f32_percentage(0))
+                .with_string_to_value(formatters::s2v_f32_percentage()),
         }
     }
 
@@ -98,6 +104,7 @@ impl SourceParams {
             d: self.d.value(),
             yaw_deg: self.yaw.value(),
             gain_db: self.gain.value(),
+            dir: self.directivity.value(),
         }
     }
 }

@@ -48,6 +48,7 @@ fn scene_at(step: usize) -> Scene {
             z: (i as f32 * 0.5).sin() * 3.0,
             w: 1.0 + (i % 4) as f32,
             yaw_deg: t * 7.0 + i as f32 * 11.0,
+            dir: (i % 3) as f32 * 0.5,
             ..Source::default()
         };
     }

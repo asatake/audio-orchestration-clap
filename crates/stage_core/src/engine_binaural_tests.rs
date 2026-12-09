@@ -192,6 +192,7 @@ const POS_A: Source = Source {
     d: 1.0,
     yaw_deg: 0.0,
     gain_db: 0.0,
+    dir: 0.0,
 };
 const POS_B: Source = Source {
     x: -4.0,

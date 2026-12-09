@@ -1,6 +1,7 @@
 //! Binaural rendering by partitionless FFT convolution: one FFT per input channel, a spectral
 //! multiply-add per (source, listener) pair, and one inverse FFT per listener ear.
 
+use crate::directivity::{Bands, Shelf};
 use crate::engine::BLOCK;
 use crate::hrtf::Ear;
 use crate::hrtf_bank::HrtfBank;
@@ -19,6 +20,9 @@ struct Cell {
     current: Vec<C32>,
     /// Valid only while `was_active && changed`: the filter this block fades away from.
     previous: Vec<C32>,
+    /// Directivity weights that go with `previous`; `params` already holds the new ones by the
+    /// time the old side is rendered.
+    previous_shelf: Shelf,
     params: Option<BinauralCell>,
     active: bool,
     was_active: bool,
@@ -36,6 +40,9 @@ pub struct BinauralRenderer {
     time_in: Vec<f32>,
     /// `[source][endpoint][bin]`
     input_spectra: Vec<C32>,
+    /// The directivity high-pass outputs' spectra, `[band][source][endpoint][bin]`. Only the
+    /// sources flagged in `needs_high` are current.
+    high_spectra: Vec<C32>,
     /// `[source][listener]`
     cells: Vec<Cell>,
     acc_new: [Vec<C32>; 2],
@@ -66,6 +73,7 @@ impl BinauralRenderer {
             .map(|_| Cell {
                 current: vec![C32::new(0.0, 0.0); 4 * bins],
                 previous: vec![C32::new(0.0, 0.0); 4 * bins],
+                previous_shelf: Shelf::FLAT,
                 params: None,
                 active: false,
                 was_active: false,
@@ -81,6 +89,7 @@ impl BinauralRenderer {
             inverse,
             time_in: zero_time(),
             input_spectra: vec![C32::new(0.0, 0.0); NUM_SOURCES * 2 * bins],
+            high_spectra: vec![C32::new(0.0, 0.0); 2 * NUM_SOURCES * 2 * bins],
             cells,
             acc_new: [zero_spec(), zero_spec()],
             acc_old: [zero_spec(), zero_spec()],
@@ -107,16 +116,19 @@ impl BinauralRenderer {
 
     /// Adds the binaural mix of one block to `output`. Filters are rebuilt only for pairs whose
     /// parameters changed, and a listener with any changed pair crossfades from the previous
-    /// filters to the new ones across the block.
+    /// filters to the new ones across the block. `high` holds `input` after the directivity
+    /// high-pass once and twice; it is read only for sources with a non-flat shelf.
     pub fn render_block(
         &mut self,
         targets: &BinauralTargets,
-        input: &[[[f32; BLOCK]; 2]; NUM_SOURCES],
+        input: &Bands,
+        high: [&Bands; 2],
         output: &mut [[[f32; BLOCK]; 2]; NUM_LISTENERS],
     ) {
         let bins = self.bins;
 
         let mut needs_spectrum = [false; NUM_SOURCES];
+        let mut needs_high = [false; NUM_SOURCES];
         for (s, row) in targets.iter().enumerate() {
             for (l, &new) in row.iter().enumerate() {
                 let cell = &mut self.cells[s * NUM_LISTENERS + l];
@@ -124,6 +136,9 @@ impl BinauralRenderer {
                 cell.active = new.is_some();
                 cell.changed = new != cell.params;
                 needs_spectrum[s] |= cell.active || cell.was_active;
+                // The old side of a crossfade still renders with the old shelf.
+                let shaped = |p: Option<BinauralCell>| p.is_some_and(|p| !p.shelf.is_flat());
+                needs_high[s] |= shaped(new) || shaped(cell.params);
             }
         }
 
@@ -142,6 +157,24 @@ impl BinauralRenderer {
             }
         }
 
+        for (s, _) in needs_high.iter().enumerate().filter(|(_, &n)| n) {
+            for (band, signals) in high.iter().enumerate() {
+                for (c, channel) in signals[s].iter().enumerate() {
+                    self.time_in[..BLOCK].copy_from_slice(channel);
+                    self.time_in[BLOCK..].fill(0.0);
+                    let dst =
+                        &mut self.high_spectra[((band * NUM_SOURCES + s) * 2 + c) * bins..][..bins];
+                    if self
+                        .forward
+                        .process_with_scratch(&mut self.time_in, dst, &mut self.scratch_forward)
+                        .is_err()
+                    {
+                        dst.fill(C32::new(0.0, 0.0));
+                    }
+                }
+            }
+        }
+
         let scale = 1.0 / self.n_fft as f32;
         for (s, row) in targets.iter().enumerate() {
             for (l, &new) in row.iter().enumerate() {
@@ -150,6 +183,7 @@ impl BinauralRenderer {
                     continue;
                 }
                 std::mem::swap(&mut cell.current, &mut cell.previous);
+                cell.previous_shelf = cell.params.map_or(Shelf::FLAT, |p| p.shelf);
                 if let Some(params) = new {
                     build_filter(&self.bank, &params, scale, &mut cell.current);
                 }
@@ -180,8 +214,9 @@ impl BinauralRenderer {
                 acc.fill(C32::new(0.0, 0.0));
                 for (s, i) in cells() {
                     let cell = &self.cells[i];
-                    if cell.active {
-                        accumulate(acc, &self.input_spectra, &cell.current, s, ear, bins);
+                    if let Some(params) = cell.params.filter(|_| cell.active) {
+                        let spectra = Spectra::new(&self.input_spectra, &self.high_spectra, bins);
+                        accumulate(acc, &spectra, &cell.current, params.shelf, s, ear);
                     }
                 }
                 inverse_into(
@@ -200,12 +235,16 @@ impl BinauralRenderer {
                 for (s, i) in cells() {
                     let cell = &self.cells[i];
                     // An unchanged pair did not swap, so its previous filter is its current one.
-                    let filter = match (cell.changed, cell.was_active, cell.active) {
-                        (true, true, _) => &cell.previous,
-                        (false, _, true) => &cell.current,
+                    let (filter, shelf) = match (cell.changed, cell.was_active, cell.active) {
+                        (true, true, _) => (&cell.previous, cell.previous_shelf),
+                        (false, _, true) => match cell.params {
+                            Some(p) => (&cell.current, p.shelf),
+                            None => continue,
+                        },
                         _ => continue,
                     };
-                    accumulate(acc, &self.input_spectra, filter, s, ear, bins);
+                    let spectra = Spectra::new(&self.input_spectra, &self.high_spectra, bins);
+                    accumulate(acc, &spectra, filter, shelf, s, ear);
                 }
                 inverse_into(
                     &*self.inverse,
@@ -257,13 +296,50 @@ fn crossfade_ramp(pre_delay: usize) -> [f32; BLOCK] {
     std::array::from_fn(|n| (n.saturating_sub(pre_delay) as f32 / span).min(1.0))
 }
 
-/// `acc += X[source][endpoint] * F[endpoint][ear]` for both endpoints.
-fn accumulate(acc: &mut [C32], spectra: &[C32], filter: &[C32], s: usize, ear: usize, bins: usize) {
+/// Input spectra of every source, plain and high-passed once and twice.
+struct Spectra<'a> {
+    plain: &'a [C32],
+    high: &'a [C32],
+    bins: usize,
+}
+
+impl<'a> Spectra<'a> {
+    fn new(plain: &'a [C32], high: &'a [C32], bins: usize) -> Self {
+        Self { plain, high, bins }
+    }
+
+    fn plain(&self, s: usize, e: usize) -> &'a [C32] {
+        &self.plain[(s * 2 + e) * self.bins..][..self.bins]
+    }
+
+    fn high(&self, band: usize, s: usize, e: usize) -> &'a [C32] {
+        &self.high[((band * NUM_SOURCES + s) * 2 + e) * self.bins..][..self.bins]
+    }
+}
+
+/// `acc += F[endpoint][ear] * (X + c1 * X1 + c2 * X2)[source][endpoint]` for both endpoints. A
+/// flat shelf takes the plain product so the output is unchanged without directivity.
+fn accumulate(
+    acc: &mut [C32],
+    spectra: &Spectra,
+    filter: &[C32],
+    shelf: Shelf,
+    s: usize,
+    ear: usize,
+) {
+    let bins = spectra.bins;
     for e in 0..2 {
-        let x = &spectra[(s * 2 + e) * bins..][..bins];
+        let x = spectra.plain(s, e);
         let f = &filter[(e * 2 + ear) * bins..][..bins];
-        for ((a, x), f) in acc.iter_mut().zip(x).zip(f) {
-            *a += x * f;
+        if shelf.is_flat() {
+            for ((a, x), f) in acc.iter_mut().zip(x).zip(f) {
+                *a += x * f;
+            }
+        } else {
+            let (x1, x2) = (spectra.high(0, s, e), spectra.high(1, s, e));
+            for ((((a, x), x1), x2), f) in acc.iter_mut().zip(x).zip(x1).zip(x2).zip(f) {
+                *a += (x + x1 * shelf.c1 + x2 * shelf.c2) * f;
+            }
         }
     }
 }
