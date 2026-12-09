@@ -1,0 +1,122 @@
+name: release
+
+on:
+  pull_request:
+  push:
+    tags: ["v*"]
+
+env:
+  # Same toolchain as local development; the runner image's default moves on its own.
+  RUST_VERSION: "1.99.1"
+  CARGO_TERM_COLOR: always
+  NAME: OrchestrationStage
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos
+          - os: windows-2025
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          if [ "${{ matrix.platform }}" = macos ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Bundle (macOS universal)
+        if: matrix.platform == 'macos'
+        run: cargo run --locked -p xtask --release -- bundle-universal orchestration_stage --release --locked
+
+      - name: Bundle (Windows)
+        if: matrix.platform == 'windows'
+        run: cargo run --locked -p xtask --release -- bundle orchestration_stage --release --locked
+
+      - name: Package (macOS)
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          mkdir -p dist
+          for ext in clap vst3; do
+            stage="stage/$NAME-macos-$ext"
+            mkdir -p "$stage"
+            # ditto keeps the bundle's symlinks, permissions and ad-hoc signature intact; the
+            # licence files sit beside the bundle because files added inside it would break
+            # the signature.
+            ditto "target/bundled/$NAME.$ext" "$stage/$NAME.$ext"
+            cp -R LICENSE NOTICE licenses "$stage/"
+            codesign --verify --deep --strict "$stage/$NAME.$ext"
+            ditto -c -k --norsrc --noextattr --keepParent "$stage" "dist/$NAME-macos-$ext.zip"
+          done
+
+      - name: Package (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          foreach ($ext in 'clap', 'vst3') {
+            $stage = "stage/$env:NAME-windows-$ext"
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            Copy-Item -Recurse "target/bundled/$env:NAME.$ext" $stage
+            Copy-Item -Recurse LICENSE, NOTICE, licenses $stage
+            Compress-Archive -Path $stage -DestinationPath "dist/$env:NAME-windows-$ext.zip"
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the tag against the crate version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' plugins/orchestration_stage/Cargo.toml | head -n 1)
+          case "$GITHUB_REF_NAME" in
+            "v$version" | "v$version"-*) ;;
+            *) echo "::error::tag $GITHUB_REF_NAME does not match crate version $version"; exit 1 ;;
+          esac
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A hyphenated tag (v0.2.0-rc.1) is a prerelease, which releases/latest/download
+          # links skip.
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
