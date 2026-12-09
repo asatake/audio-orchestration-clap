@@ -11,7 +11,7 @@ use std::time::Instant;
 const SAMPLE_RATE: f32 = 48_000.0;
 const SECONDS: usize = 5;
 
-fn scene(blocks_elapsed: usize, rotate: bool) -> Scene {
+fn scene(blocks_elapsed: usize, rotate: bool, dir: f32) -> Scene {
     let mut scene = Scene::default();
     for (i, src) in scene.sources.iter_mut().enumerate() {
         let a = i as f32 / NUM_SOURCES as f32 * std::f32::consts::TAU;
@@ -22,7 +22,7 @@ fn scene(blocks_elapsed: usize, rotate: bool) -> Scene {
             z: 3.0 * (i % 5) as f32 - 6.0,
             w: 2.0,
             yaw_deg: 20.0 * i as f32,
-            dir: 1.0,
+            dir,
             ..Source::default()
         };
     }
@@ -41,7 +41,7 @@ fn scene(blocks_elapsed: usize, rotate: bool) -> Scene {
 }
 
 /// Returns the CPU time spent per second of audio, in percent of real time.
-fn run(bank: &Arc<HrtfBank>, rotate: bool) -> f64 {
+fn run(bank: &Arc<HrtfBank>, rotate: bool, dir: f32) -> f64 {
     let mut engine = Engine::new(Arc::clone(bank));
     let noise: Vec<f32> = (0..BLOCK * 64)
         .map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / (1u32 << 23) as f32 - 1.0)
@@ -56,7 +56,7 @@ fn run(bank: &Arc<HrtfBank>, rotate: bool) -> f64 {
         let mut it = outs.iter_mut();
         let mut next = || it.next().map(Vec::as_mut_slice).unwrap_or_default();
         let mut o = [[next(), next()], [next(), next()], [next(), next()]];
-        engine.process(&scene(b, rotate), &inputs, &mut o, BLOCK);
+        engine.process(&scene(b, rotate, dir), &inputs, &mut o, BLOCK);
         black_box(&o);
     };
 
@@ -76,14 +76,17 @@ fn main() {
     for (label, max_taps) in [("128 taps", None), ("88 taps", Some(88))] {
         let bank = Arc::new(HrtfBank::new(set, SAMPLE_RATE, max_taps));
         println!("{label}: n_fft {}", bank.n_fft());
-        println!(
-            "  static scene:               {:6.2} % of real time",
-            run(&bank, false)
-        );
-        println!(
-            "  every cell changes / block: {:6.2} % of real time",
-            run(&bank, true)
-        );
+        for (case, dir) in [("no directivity", 0.0), ("full directivity", 1.0)] {
+            println!("  {case}");
+            println!(
+                "    static scene:               {:6.2} % of real time",
+                run(&bank, false, dir)
+            );
+            println!(
+                "    every cell changes / block: {:6.2} % of real time",
+                run(&bank, true, dir)
+            );
+        }
     }
 
     for rate in [44_100.0, 96_000.0] {

@@ -76,14 +76,16 @@ struct Stage {
     y1: f32,
 }
 
-/// The fixed high-pass `t` applied twice to every source input channel, with state carried
-/// across blocks. All channels run regardless of the scene so the state never goes stale
-/// when a source or its directivity is switched on.
+/// The fixed high-pass `t` applied twice to each source input channel, with state carried
+/// across blocks. Only sources that need it run: the serial recursion over all 64 channels
+/// adds about half again to a block's cost when no source uses directivity.
 pub(crate) struct HighPass {
     b0: f32,
     a1: f32,
     /// `[source][input channel][stage]`
     state: Box<[[[Stage; 2]; 2]; NUM_SOURCES]>,
+    wanted_before: [bool; NUM_SOURCES],
+    ran_before: [bool; NUM_SOURCES],
 }
 
 impl HighPass {
@@ -95,6 +97,8 @@ impl HighPass {
             b0: (1.0 / (1.0 + k)) as f32,
             a1: ((k - 1.0) / (1.0 + k)) as f32,
             state: Box::new([[[Stage::default(); 2]; 2]; NUM_SOURCES]),
+            wanted_before: [false; NUM_SOURCES],
+            ran_before: [false; NUM_SOURCES],
         }
     }
 
@@ -104,17 +108,41 @@ impl HighPass {
             .flatten()
             .flatten()
             .for_each(|s| *s = Stage::default());
+        self.wanted_before = [false; NUM_SOURCES];
+        self.ran_before = [false; NUM_SOURCES];
     }
 
-    /// `high1 = t(input)` and `high2 = t(high1)`.
-    pub fn process(&mut self, input: &Bands, high1: &mut Bands, high2: &mut Bands) {
+    /// `high1 = t(input)` and `high2 = t(high1)` for the sources in `wanted`, plus one more
+    /// block for sources that just left it: the mixer's gain ramp and the binaural crossfade
+    /// still read the filtered signals while fading their terms out. Other sources get
+    /// silence. A source that starts running again starts from a cleared state rather than
+    /// from whatever input it last saw.
+    pub fn process(
+        &mut self,
+        wanted: &[bool; NUM_SOURCES],
+        input: &Bands,
+        high1: &mut Bands,
+        high2: &mut Bands,
+    ) {
         let (b0, a1) = (self.b0, self.a1);
-        let channels = input.iter().flatten().zip(high1.iter_mut().flatten());
-        let channels = channels.zip(high2.iter_mut().flatten());
-        for (((x, y1), y2), st) in channels.zip(self.state.iter_mut().flatten()) {
-            run(b0, a1, &mut st[0], x, y1);
-            run(b0, a1, &mut st[1], y1, y2);
+        for s in 0..NUM_SOURCES {
+            let runs = wanted[s] || self.wanted_before[s];
+            let state = &mut self.state[s];
+            if runs && !self.ran_before[s] {
+                *state = [[Stage::default(); 2]; 2];
+            }
+            for c in 0..2 {
+                if runs {
+                    run(b0, a1, &mut state[c][0], &input[s][c], &mut high1[s][c]);
+                    run(b0, a1, &mut state[c][1], &high1[s][c], &mut high2[s][c]);
+                } else {
+                    high1[s][c].fill(0.0);
+                    high2[s][c].fill(0.0);
+                }
+            }
+            self.ran_before[s] = runs;
         }
+        self.wanted_before = *wanted;
     }
 }
 
@@ -231,7 +259,7 @@ mod tests {
                 *x = (std::f32::consts::TAU * hz / FS * (b * BLOCK + i) as f32).sin();
             }
             let [h1, h2] = &mut high;
-            filter.process(&input, h1, h2);
+            filter.process(&[true; NUM_SOURCES], &input, h1, h2);
             if b >= 150 {
                 let out = &high[stages - 1][0][0];
                 peak = out.iter().fold(peak, |p, v| p.max(v.abs()));
@@ -255,15 +283,15 @@ mod tests {
         let mut h1 = input.clone();
         let mut h2 = input.clone();
         input[3][1].fill(1.0);
-        filter.process(&input, &mut h1, &mut h2);
+        filter.process(&[true; NUM_SOURCES], &input, &mut h1, &mut h2);
         let first = h1[3][1][BLOCK - 1];
-        filter.process(&input, &mut h1, &mut h2);
+        filter.process(&[true; NUM_SOURCES], &input, &mut h1, &mut h2);
         // A step keeps decaying through the next block; a restarted filter would jump back up.
         assert!(h1[3][1][0] < first && h1[3][1][0] > 0.0);
 
         filter.reset();
         input[3][1].fill(0.0);
-        filter.process(&input, &mut h1, &mut h2);
+        filter.process(&[true; NUM_SOURCES], &input, &mut h1, &mut h2);
         assert!(h1.iter().flatten().flatten().all(|&v| v == 0.0));
     }
 
@@ -275,14 +303,72 @@ mod tests {
         let mut h2 = input.clone();
         input[0][0][5] = f32::NAN;
         input[0][0][9] = f32::INFINITY;
-        filter.process(&input, &mut h1, &mut h2);
+        filter.process(&[true; NUM_SOURCES], &input, &mut h1, &mut h2);
         input[0][0].fill(0.0);
-        filter.process(&input, &mut h1, &mut h2);
+        filter.process(&[true; NUM_SOURCES], &input, &mut h1, &mut h2);
         assert!(h1
             .iter()
             .chain(h2.iter())
             .flatten()
             .flatten()
             .all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn only_wanted_sources_run_and_others_are_silent() {
+        let mut filter = HighPass::new(48_000.0);
+        let input: Box<Bands> = Box::new([[[1.0; BLOCK]; 2]; NUM_SOURCES]);
+        let mut h1 = input.clone();
+        let mut h2 = input.clone();
+        let mut wanted = [false; NUM_SOURCES];
+        wanted[2] = true;
+        filter.process(&wanted, &input, &mut h1, &mut h2);
+        assert!(h1[2][0][0] > 0.0 && h2[2][1][0] > 0.0);
+        for s in (0..NUM_SOURCES).filter(|&s| s != 2) {
+            assert!(h1[s]
+                .iter()
+                .chain(h2[s].iter())
+                .flatten()
+                .all(|&v| v == 0.0));
+        }
+    }
+
+    #[test]
+    fn a_source_keeps_running_for_one_block_after_it_is_no_longer_wanted() {
+        let mut filter = HighPass::new(48_000.0);
+        let input: Box<Bands> = Box::new([[[1.0; BLOCK]; 2]; NUM_SOURCES]);
+        let mut h1 = input.clone();
+        let mut h2 = input.clone();
+        let mut wanted = [false; NUM_SOURCES];
+        wanted[0] = true;
+        filter.process(&wanted, &input, &mut h1, &mut h2);
+        let last = h1[0][0][BLOCK - 1];
+        wanted[0] = false;
+        filter.process(&wanted, &input, &mut h1, &mut h2);
+        assert!(h1[0][0][0] > 0.0 && h1[0][0][0] < last);
+        filter.process(&wanted, &input, &mut h1, &mut h2);
+        assert!(h1[0][0].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn a_source_that_runs_again_starts_from_a_cleared_state() {
+        let mut fresh = HighPass::new(48_000.0);
+        let mut reused = HighPass::new(48_000.0);
+        let mut input: Box<Bands> = Box::new([[[0.0; BLOCK]; 2]; NUM_SOURCES]);
+        let mut h1 = input.clone();
+        let mut h2 = input.clone();
+        let (mut want, idle) = ([false; NUM_SOURCES], [false; NUM_SOURCES]);
+        want[0] = true;
+
+        input[0][0].fill(1.0);
+        reused.process(&want, &input, &mut h1, &mut h2);
+        reused.process(&idle, &input, &mut h1, &mut h2);
+        reused.process(&idle, &input, &mut h1, &mut h2);
+
+        input[0][0].fill(-0.5);
+        reused.process(&want, &input, &mut h1, &mut h2);
+        let got = h2[0][0];
+        fresh.process(&want, &input, &mut h1, &mut h2);
+        assert_eq!(got, h2[0][0]);
     }
 }

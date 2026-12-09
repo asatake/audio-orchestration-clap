@@ -126,7 +126,11 @@ impl Engine {
     fn render_block(&mut self, scene: &Scene) {
         self.mixer.set_target(&compute_gains(scene));
         let [high1, high2] = &mut *self.high;
-        self.high_pass.process(&self.input, high1, high2);
+        let wanted = std::array::from_fn(|s| {
+            let src = &scene.sources[s];
+            src.on && src.dir > 0.0
+        });
+        self.high_pass.process(&wanted, &self.input, high1, high2);
         let inputs = slices(&self.input);
         let (high1_in, high2_in) = (slices(high1), slices(high2));
         let [[a0, a1], [b0, b1], [c0, c1]] = &mut *self.output;
