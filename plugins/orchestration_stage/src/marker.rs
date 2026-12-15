@@ -37,7 +37,9 @@ const SELECTION_GAP: f32 = 5.;
 const SNAP_MARK_GAP: f32 = 3.;
 const SNAP_MARK_LEN: f32 = 6.;
 const GLOW_RADIUS: (f32, f32) = (40., 58.);
-const GLOW_ALPHA: f32 = 90.;
+const GLOW_ALPHA: f32 = 160.;
+/// Below 1, lifts quiet and mid levels so a source at a typical mix level visibly glows.
+const GLOW_CURVE: f32 = 0.7;
 const OUTLINE_ALPHA: u8 = 150;
 
 const FAN_PX: f32 = 100.;
@@ -417,7 +419,7 @@ pub fn paint_yaw_fan(p: &Painter, map: &dyn WorldMap, fan: &Fan) {
 /// marker's underlay goes below every disc: otherwise one object's halo would wash over its
 /// neighbours. Selection is shown by the ring only, never by a second halo.
 pub fn paint_underlay(p: &Painter, c: Pos2, color: Color32, style: MarkerStyle) {
-    let level = style.glow_level.clamp(0., 1.);
+    let level = style.glow_level.clamp(0., 1.).powf(GLOW_CURVE);
     if level > 0. {
         let size = GLOW_RADIUS.0 + (GLOW_RADIUS.1 - GLOW_RADIUS.0) * level;
         glow(p, c, Vec2::splat(size), color, (level * GLOW_ALPHA) as u8);

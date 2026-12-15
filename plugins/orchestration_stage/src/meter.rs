@@ -57,13 +57,15 @@ fn peak_of(channel: &[f32], samples: usize) -> f32 {
 }
 
 /// Records each enabled source's input peak times its linear gain. Taken before distance,
-/// listener rendering and master gain.
+/// listener rendering and master gain. Returns whether any source had signal, so the caller can
+/// wake the editor.
 pub fn block_peaks(
     scene: &Scene,
     inputs: &[[&[f32]; 2]; NUM_SOURCES],
     samples: usize,
     meters: &SourceMeters,
-) {
+) -> bool {
+    let mut any = false;
     for (i, (source, input)) in scene.sources.iter().zip(inputs).enumerate() {
         if !source.on {
             continue;
@@ -71,8 +73,10 @@ pub fn block_peaks(
         let peak = peak_of(input[0], samples).max(peak_of(input[1], samples));
         if peak > 0.0 {
             meters.record(i, peak * 10f32.powf(source.gain_db / 20.0));
+            any = true;
         }
     }
+    any
 }
 
 /// Glow level 0..1 of a linear peak.
@@ -211,11 +215,11 @@ mod tests {
         inputs[0] = [&mono, &mono];
         inputs[1] = [&mono, SILENCE];
         let m = SourceMeters::default();
-        block_peaks(&scene, &inputs, 2, &m);
+        assert!(block_peaks(&scene, &inputs, 2, &m));
         assert_eq!(m.take(0), 0.5);
         assert_eq!(m.take(1), 0.5);
         assert_eq!(m.take(2), 0.0);
-        block_peaks(&scene, &inputs, 0, &m);
+        assert!(!block_peaks(&scene, &inputs, 0, &m));
         assert_eq!(m.take(0), 0.0);
     }
 

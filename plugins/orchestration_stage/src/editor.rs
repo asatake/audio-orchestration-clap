@@ -22,24 +22,33 @@ pub struct StageApp {
     pub(crate) view: StageView,
     dir_gesture: Option<DirGesture>,
     meters: Arc<SourceMeters>,
+    repaint: RepaintNotifier,
     glow: GlowSmoother,
     last_frame: Option<Instant>,
 }
 
 /// About 30 fps: enough for a 15 ms attack to read as a flash without keeping the editor busy.
+/// It is also how quickly host parameter changes reach the editor.
 const METER_REPAINT: Duration = Duration::from_millis(33);
 
-pub fn create(params: Arc<StageParams>, meters: Arc<SourceMeters>) -> Option<EguiEditor<StageApp>> {
+pub fn create(
+    params: Arc<StageParams>,
+    meters: Arc<SourceMeters>,
+    repaint: RepaintNotifier,
+) -> Option<EguiEditor<StageApp>> {
     create_egui_editor(
         EguiEditorState::from_size(LogicalSize::new(EDITOR_SIZE.0, EDITOR_SIZE.1), 1.0),
-        RepaintNotifier::new(),
-        EguiNiceSettings::new().with_tile("Orchestration Stage"),
+        repaint.clone(),
+        EguiNiceSettings::new()
+            .with_tile("Orchestration Stage")
+            .with_repaint_poll_interval(METER_REPAINT),
         StageApp {
             params,
             gui: None,
             view: StageView::default(),
             dir_gesture: None,
             meters,
+            repaint,
             glow: GlowSmoother::default(),
             last_frame: None,
         },
@@ -136,7 +145,11 @@ impl NiceEguiApp for StageApp {
         let enabled = std::array::from_fn(|i| self.params.sources[i].on.value());
         self.glow.step(dt, &peaks, &enabled);
         self.view.glow = *self.glow.levels();
-        ui.ctx().request_repaint_after(METER_REPAINT);
+        // The audio thread only wakes the editor while there is signal; the fade-out after it
+        // stops needs frames too.
+        if self.glow.levels().iter().any(|&l| l > 0.0) {
+            self.repaint.request_repaint();
+        }
         self.draw(ui, &setter);
     }
 
@@ -167,6 +180,7 @@ impl StageApp {
             view: StageView::default(),
             dir_gesture: None,
             meters: Arc::new(SourceMeters::default()),
+            repaint: RepaintNotifier::new(),
             glow: GlowSmoother::default(),
             last_frame: None,
         }

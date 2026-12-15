@@ -15,6 +15,7 @@ mod view3d_geom;
 
 use meter::{block_peaks, SourceMeters};
 use nice_plug::prelude::*;
+use nice_plug_egui::RepaintNotifier;
 use params::StageParams;
 use stage_core::{Engine, HrtfBank, NUM_SOURCES};
 use std::num::NonZeroU32;
@@ -36,6 +37,9 @@ struct OrchestrationStage {
     engine: Option<(f32, Engine)>,
     /// Input peaks for the editor's glow; shared with it.
     meters: Arc<SourceMeters>,
+    /// Wakes the editor when there is signal. egui's own delayed repaint does not fire inside a
+    /// host's window on macOS, so without this the glow only moved with the mouse.
+    repaint: RepaintNotifier,
 }
 
 impl Default for OrchestrationStage {
@@ -44,6 +48,7 @@ impl Default for OrchestrationStage {
             params: Arc::new(StageParams::default()),
             engine: None,
             meters: Arc::new(SourceMeters::default()),
+            repaint: RepaintNotifier::new(),
         }
     }
 }
@@ -96,7 +101,11 @@ impl Plugin for OrchestrationStage {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
-        editor::create(self.params.clone(), self.meters.clone())
+        editor::create(
+            self.params.clone(),
+            self.meters.clone(),
+            self.repaint.clone(),
+        )
     }
 
     fn activate(
@@ -149,7 +158,9 @@ impl Plugin for OrchestrationStage {
         let listener1 = stereo_out(buffer.as_slice());
         let mut outputs = [listener1, listener2, listener3];
         let scene = self.params.to_scene();
-        block_peaks(&scene, &inputs, samples, &self.meters);
+        if block_peaks(&scene, &inputs, samples, &self.meters) {
+            self.repaint.request_repaint();
+        }
         match &mut self.engine {
             Some((_, engine)) => engine.process(&scene, &inputs, &mut outputs, samples),
             None => outputs.iter_mut().flatten().for_each(|ch| ch.fill(0.0)),
