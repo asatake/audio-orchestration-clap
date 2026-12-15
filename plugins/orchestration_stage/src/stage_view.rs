@@ -2,22 +2,21 @@
 //! parameter gestures and paints the result.
 
 use crate::camera::Camera;
-use crate::horn_mesh::{self, FaceKind, PaintFace};
+use crate::horn_mesh::{FaceKind, PaintFace};
+use crate::marker::{self, MarkerStyle, CANVAS_EDGE, LISTENER, SOURCE};
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
     SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
 };
-use crate::stage_geom::{self as geom, Handle, Hit, ListenerGeom, Pt, Shape, Target, Transform};
+use crate::stage_geom::{
+    self as geom, Handle, Hit, ListenerGeom, Pt, Shape, SourceHandles, Target, Transform,
+};
 use egui::{
     epaint::PathStroke, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense,
     Stroke, Ui, Vec2,
 };
 use nice_plug::prelude::*;
-use std::f32::consts::TAU;
 
-pub(crate) const CANVAS: Color32 = Color32::from_rgb(16, 20, 28);
-pub(crate) const SOURCE: Color32 = Color32::from_rgb(255, 192, 100);
-pub(crate) const LISTENER: Color32 = Color32::from_rgb(94, 224, 216);
 const SELECTION: Color32 = Color32::from_rgb(255, 246, 219);
 /// Base colours of the horn before shading, and the fixed colours of its inner surfaces.
 const HORN_OUTER: Color32 = Color32::from_rgb(255, 192, 100);
@@ -36,12 +35,6 @@ const LISTENER_NAME: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe0);
 const BADGE_STEREO: Color32 = Color32::from_rgb(32, 65, 72);
 const BADGE_STEREO_TEXT: Color32 = Color32::from_rgb(150, 248, 240);
 const BADGE_BINAURAL: Color32 = Color32::from_rgb(92, 72, 166);
-/// Pixels from the mouth ends to the L / R letters, and from the throat to the number badge.
-const LETTER_OUTSET: f32 = 9.0;
-const LETTER_FRONT_OFFSET: f32 = 3.0;
-pub(crate) const NUMBER_OUTSET: f32 = 20.0;
-const RING_SEGMENTS: usize = 48;
-const HANDLE_SIZE: f32 = 4.0;
 pub(crate) const YAW_STEP_DEG: f32 = 15.0;
 
 /// What the pointer is currently dragging. Every variant has had `begin_set_parameter` called on
@@ -52,12 +45,16 @@ pub(crate) enum Drag {
         index: usize,
         grab: Pt,
     },
+    /// `grab` is the size the pointer read at the press minus the current size.
     Handle {
         index: usize,
         handle: Handle,
+        grab: f32,
     },
+    /// `grab` is the yaw the pointer read at the press minus the current yaw (degrees).
     SourceYaw {
         index: usize,
+        grab: f32,
     },
     Listener {
         index: usize,
@@ -65,6 +62,7 @@ pub(crate) enum Drag {
     },
     ListenerYaw {
         index: usize,
+        grab: f32,
     },
     Height {
         target: Target,
@@ -202,15 +200,15 @@ fn drag_params(params: &StageParams, drag: Drag) -> Vec<&FloatParam> {
         Drag::Source { index, .. } => {
             vec![&params.sources[index].x, &params.sources[index].y]
         }
-        Drag::Handle { index, handle } => {
+        Drag::Handle { index, handle, .. } => {
             let s = &params.sources[index];
             vec![if handle.is_horizontal() { &s.w } else { &s.d }]
         }
-        Drag::SourceYaw { index } => vec![&params.sources[index].yaw],
+        Drag::SourceYaw { index, .. } => vec![&params.sources[index].yaw],
         Drag::Listener { index, .. } => {
             vec![&params.listeners[index].x, &params.listeners[index].y]
         }
-        Drag::ListenerYaw { index } => vec![&params.listeners[index].yaw],
+        Drag::ListenerYaw { index, .. } => vec![&params.listeners[index].yaw],
         Drag::Height { target, .. } => vec![height_param(params, target)],
         Drag::Plane { target, .. } => match target {
             Target::Source(i) => vec![&params.sources[i].x, &params.sources[i].y],
@@ -255,14 +253,19 @@ fn apply_drag(
             set(setter, &s.x, x);
             set(setter, &s.y, y);
         }
-        Drag::Handle { index, handle } => {
+        Drag::Handle {
+            index,
+            handle,
+            grab,
+        } => {
             let s = &params.sources[index];
             let center = (s.x.value(), s.y.value());
-            let size = geom::resize(
+            let size = geom::resize_grabbed(
                 handle,
                 center,
                 pointer,
                 s.yaw.value(),
+                grab,
                 SOURCE_SIZE_RANGE,
                 snap.grid,
             );
@@ -272,13 +275,13 @@ fn apply_drag(
                 size,
             );
         }
-        Drag::SourceYaw { index } => {
+        Drag::SourceYaw { index, grab } => {
             let s = &params.sources[index];
             let centre = (s.x.value(), s.y.value());
             set(
                 setter,
                 &s.yaw,
-                geom::mouth_yaw_from_pointer(centre, pointer, snap.step),
+                geom::mouth_yaw_from_pointer_grabbed(centre, pointer, grab, snap.step),
             );
         }
         Drag::Listener { index, grab } => {
@@ -288,13 +291,13 @@ fn apply_drag(
             set(setter, &l.x, x);
             set(setter, &l.y, y);
         }
-        Drag::ListenerYaw { index } => {
+        Drag::ListenerYaw { index, grab } => {
             let l = &params.listeners[index];
             let centre = (l.x.value(), l.y.value());
             set(
                 setter,
                 &l.yaw,
-                geom::yaw_from_pointer(centre, pointer, snap.step),
+                geom::yaw_from_pointer_grabbed(centre, pointer, grab, snap.step),
             );
         }
         Drag::Height { .. } => apply_height(setter, params, drag, pointer_screen.1, snap),
@@ -347,9 +350,31 @@ fn start_drag(
     }
     let world = tf.to_world(origin);
     match hit {
-        Hit::SourceHandle(index, handle) => Some(Drag::Handle { index, handle }),
-        Hit::SourceRotate(index) => Some(Drag::SourceYaw { index }),
-        Hit::ListenerRotate(index) => Some(Drag::ListenerYaw { index }),
+        Hit::SourceHandle(index, handle) => {
+            let s = &params.sources[index];
+            let current = if handle.is_horizontal() {
+                s.w.value()
+            } else {
+                s.d.value()
+            };
+            let centre = (s.x.value(), s.y.value());
+            let grab = geom::resize_grab(handle, centre, world, s.yaw.value(), current);
+            Some(Drag::Handle {
+                index,
+                handle,
+                grab,
+            })
+        }
+        Hit::SourceRotate(index) => {
+            let s = &params.sources[index];
+            let grab = geom::yaw_grab((s.x.value(), s.y.value()), world, s.yaw.value(), true);
+            Some(Drag::SourceYaw { index, grab })
+        }
+        Hit::ListenerRotate(index) => {
+            let l = &params.listeners[index];
+            let grab = geom::yaw_grab((l.x.value(), l.y.value()), world, l.yaw.value(), false);
+            Some(Drag::ListenerYaw { index, grab })
+        }
         Hit::Source(index) => {
             let s = &params.sources[index];
             Some(Drag::Source {
@@ -565,29 +590,23 @@ impl StageView {
             }
         }
 
-        let hover = response
+        let (shapes, listeners) = scene_slots(params);
+        let hit = response
             .hover_pos()
             .map(pt)
             .filter(|_| self.drag.is_none())
-            .map(|p| {
-                (
-                    geom::hit_test(&tf, &shapes, &listeners, self.selected, p),
-                    geom::hovered(&tf, &shapes, &listeners, p),
-                )
-            });
-        let cursor = match (self.drag, hover) {
+            .and_then(|p| geom::hit_test(&tf, &shapes, &listeners, self.selected, p));
+        let cursor = match (self.drag, hit) {
             (Some(Drag::Height { .. }), _) => CursorIcon::ResizeVertical,
-            (Some(Drag::Handle { index, handle }), _) => {
+            (Some(Drag::Handle { index, handle, .. }), _) => {
                 shapes[index].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, handle))
             }
             (Some(_), _) => CursorIcon::Grabbing,
-            (None, Some((Some(hit), _))) => match hit {
-                Hit::SourceHandle(i, h) => {
-                    shapes[i].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, h))
-                }
-                Hit::ListenerBadge(_) => CursorIcon::PointingHand,
-                _ => CursorIcon::Grab,
-            },
+            (None, Some(Hit::SourceHandle(i, h))) => {
+                shapes[i].map_or(CursorIcon::Default, |s| resize_cursor(&tf, &s, h))
+            }
+            (None, Some(Hit::ListenerBadge(_))) => CursorIcon::PointingHand,
+            (None, Some(_)) => CursorIcon::Grab,
             _ => CursorIcon::Default,
         };
         if cursor != CursorIcon::Default {
@@ -598,15 +617,10 @@ impl StageView {
             Some(Drag::Height { target, .. }) => Some(target),
             _ => None,
         };
-        let hovered = hover.and_then(|(_, h)| h);
-        let live = match self.drag {
-            Some(
-                Drag::Handle { index, .. } | Drag::Source { index, .. } | Drag::SourceYaw { index },
-            ) => Some(Target::Source(index)),
-            Some(Drag::Listener { index, .. } | Drag::ListenerYaw { index }) => {
-                Some(Target::Listener(index))
-            }
-            _ => hovered,
+        let moving = match self.drag {
+            Some(Drag::Source { index, .. }) => shapes[index].map(|s| (s.x, s.y)),
+            Some(Drag::Listener { index, .. }) => listeners[index].map(|m| (m.x, m.y)),
+            _ => None,
         };
         let ctx = PaintCtx {
             tf: &tf,
@@ -614,13 +628,23 @@ impl StageView {
             shapes: &shapes,
             listeners: &listeners,
             selected: self.selected,
-            live,
+            grabbed: self.drag.and_then(drag_hit),
+            hit,
             height_target,
-            hovered,
             rect,
-            background: ui.visuals().panel_fill,
+            snap_highlight: snap.grid.and(moving),
         };
         paint(&painter, &ctx);
+    }
+}
+
+/// The hit a gesture in progress holds on to, so that its handle stays highlighted.
+fn drag_hit(drag: Drag) -> Option<Hit> {
+    match drag {
+        Drag::Handle { index, handle, .. } => Some(Hit::SourceHandle(index, handle)),
+        Drag::SourceYaw { index, .. } => Some(Hit::SourceRotate(index)),
+        Drag::ListenerYaw { index, .. } => Some(Hit::ListenerRotate(index)),
+        _ => None,
     }
 }
 
@@ -630,23 +654,40 @@ struct PaintCtx<'a> {
     shapes: &'a [Option<Shape>],
     listeners: &'a [Option<ListenerGeom>],
     selected: Option<Target>,
-    /// Object whose handles are drawn besides the selected one.
-    live: Option<Target>,
+    /// Handle held by the drag in progress.
+    grabbed: Option<Hit>,
+    /// What the pointer rests on while no gesture runs.
+    hit: Option<Hit>,
     height_target: Option<Target>,
-    hovered: Option<Target>,
     rect: Rect,
-    /// Canvas colour, used to hide the grid behind rings and number badges.
-    background: Color32,
+    /// Grid point (world) the dragged object snaps to.
+    snap_highlight: Option<Pt>,
 }
 
 impl PaintCtx<'_> {
-    fn shows_height(&self, target: Target, z: f32) -> bool {
-        self.height_target == Some(target) || (self.hovered == Some(target) && z != 0.0)
+    fn hovered(&self) -> Option<Target> {
+        self.hit.map(Hit::target)
     }
-}
 
-fn translated(points: &[Pos2], by: Pt) -> Vec<Pos2> {
-    points.iter().map(|p| *p + Vec2::new(by.0, by.1)).collect()
+    fn hot(&self) -> Option<Hit> {
+        self.grabbed.or(self.hit)
+    }
+
+    fn shows_height(&self, target: Target, z: f32) -> bool {
+        self.height_target == Some(target) || (self.hovered() == Some(target) && z != 0.0)
+    }
+
+    fn style(&self, target: Target) -> MarkerStyle {
+        MarkerStyle {
+            selected: self.selected == Some(target),
+            hovered: self.hovered() == Some(target),
+            glow_level: 0.,
+        }
+    }
+
+    fn centre(&self, x: f32, y: f32) -> Pos2 {
+        pos(self.tf.to_screen((x, y)))
+    }
 }
 
 /// Strokes a closed outline, dashed for objects below the ground plane.
@@ -745,7 +786,7 @@ pub(crate) fn paint_number_badge(
     background: Color32,
     selected: bool,
 ) -> Rect {
-    let text_color = if selected { CANVAS } else { HORN_NUMBER };
+    let text_color = if selected { CANVAS_EDGE } else { HORN_NUMBER };
     let background = if selected { SOURCE } else { background };
     let galley = painter.layout_no_wrap(
         format!("{number:02}"),
@@ -770,29 +811,6 @@ pub(crate) fn paint_letter(painter: &egui::Painter, at: Pos2, label: &str) {
         label,
         FontId::proportional(12.0),
         HORN_LETTER,
-    );
-}
-
-fn paint_handle_square(painter: &egui::Painter, c: Pos2) {
-    let r = HANDLE_SIZE;
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            c + Vec2::new(-r, -r),
-            c + Vec2::new(r, -r),
-            c + Vec2::new(r, r),
-            c + Vec2::new(-r, r),
-        ],
-        Color32::WHITE,
-        PathStroke::new(1.0, Color32::BLACK),
-    ));
-}
-
-fn paint_rotate_circle(painter: &egui::Painter, c: Pos2) {
-    painter.circle(
-        c,
-        HANDLE_SIZE + 1.0,
-        Color32::WHITE,
-        Stroke::new(1.0, Color32::BLACK),
     );
 }
 
@@ -854,276 +872,173 @@ pub(crate) fn paint_height_label(painter: &egui::Painter, top: Pos2, z: f32) {
     );
 }
 
-fn circle_points(centre: Pos2, radius: f32) -> Vec<Pos2> {
-    (0..RING_SEGMENTS)
-        .map(|i| {
-            let t = TAU * i as f32 / RING_SEGMENTS as f32;
-            centre + Vec2::new(radius * t.cos(), radius * t.sin())
-        })
-        .collect()
+/// Pixels between a marker's lower edge and its height label.
+const HEIGHT_LABEL_GAP: f32 = 7.0;
+
+fn world_bounds(tf: &Transform, rect: Rect) -> (Pt, Pt) {
+    (
+        tf.to_world((rect.left(), rect.bottom())),
+        tf.to_world((rect.right(), rect.top())),
+    )
 }
 
-/// A source's horn seen from above, mapped to screen pixels.
-struct SourceScreen {
-    faces: Vec<PaintFace>,
-
-    hull: Vec<Pos2>,
-    outline: Vec<Pos2>,
+fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
+    let fan = |x: f32, y: f32, heading_deg: f32, color: Color32, target: Target| {
+        let active = ctx.selected == Some(target);
+        marker::paint_yaw_fan(
+            painter,
+            ctx.tf,
+            &marker::Fan {
+                origin: [x, y, 0.],
+                heading_deg,
+                color,
+                active,
+                dim: marker::dim_for(crowded, active),
+            },
+        );
+    };
+    for (i, s) in ctx.shapes.iter().enumerate() {
+        if let Some(s) = s {
+            fan(
+                s.x,
+                s.y,
+                marker::source_heading(s.yaw_deg),
+                SOURCE,
+                Target::Source(i),
+            );
+        }
+    }
+    for (k, m) in ctx.listeners.iter().enumerate() {
+        if let Some(m) = m {
+            fan(m.x, m.y, m.yaw_deg, LISTENER, Target::Listener(k));
+        }
+    }
 }
 
-fn source_screen(tf: &Transform, shape: &Shape, z: f32) -> SourceScreen {
-    let horn = geom::horn(shape);
-    let mesh = horn_mesh::horn_mesh(shape, z);
-    let map = |p: &Pt| pos(tf.to_screen(*p));
-    SourceScreen {
-        faces: horn_mesh::render(&mesh, &horn_mesh::Top(*tf)),
-        hull: horn.hull.iter().map(map).collect(),
-        // The outline follows the flare, which the convex hull would cut across.
-        outline: horn.outline.iter().map(map).collect(),
+fn paint_height(
+    painter: &egui::Painter,
+    ctx: &PaintCtx,
+    target: Target,
+    z: f32,
+    bottom: f32,
+    x: f32,
+) {
+    if ctx.shows_height(target, z) {
+        paint_height_label(painter, Pos2::new(x, bottom + HEIGHT_LABEL_GAP), z);
+    }
+}
+
+fn paint_underlays(painter: &egui::Painter, ctx: &PaintCtx) {
+    for (i, s) in ctx.shapes.iter().enumerate() {
+        if let Some(s) = s {
+            let style = ctx.style(Target::Source(i));
+            marker::paint_underlay(painter, ctx.centre(s.x, s.y), SOURCE, style);
+        }
+    }
+    for (k, m) in ctx.listeners.iter().enumerate() {
+        if let Some(m) = m {
+            let style = ctx.style(Target::Listener(k));
+            marker::paint_underlay(painter, ctx.centre(m.x, m.y), LISTENER, style);
+        }
+    }
+}
+
+fn paint_sources(painter: &egui::Painter, ctx: &PaintCtx) {
+    for (i, shape) in ctx.shapes.iter().enumerate() {
+        let Some(s) = shape else { continue };
+        let c = ctx.centre(s.x, s.y);
+        let target = Target::Source(i);
+        marker::paint_source_marker(painter, c, geom::MARKER_RADIUS, i + 1, ctx.style(target));
+        let z = ctx.params.sources[i].z.value();
+        let bottom = c.y + geom::MARKER_RADIUS;
+        paint_height(painter, ctx, target, z, bottom, c.x);
+    }
+}
+
+fn paint_listeners(painter: &egui::Painter, ctx: &PaintCtx) {
+    for (k, listener) in ctx.listeners.iter().enumerate() {
+        let Some(m) = listener else { continue };
+        let target = Target::Listener(k);
+        let c = ctx.centre(m.x, m.y);
+        let (min, max) = geom::marker_badge(pt(c), geom::MARKER_RADIUS);
+        let badge = Rect::from_min_max(pos(min), pos(max));
+        marker::paint_listener_marker(
+            painter,
+            c,
+            geom::MARKER_RADIUS,
+            badge,
+            k,
+            ctx.params.listeners[k].binaural.value(),
+            ctx.style(target),
+        );
+        paint_height(
+            painter,
+            ctx,
+            target,
+            ctx.params.listeners[k].z.value(),
+            badge.bottom(),
+            c.x,
+        );
+    }
+}
+
+/// Handles of the selected object, above every marker.
+fn paint_selected_handles(
+    painter: &egui::Painter,
+    ctx: &PaintCtx,
+    handles: Option<&SourceHandles>,
+) {
+    let hot = ctx.hot();
+    match (ctx.selected, handles) {
+        (Some(Target::Source(_)), Some(h)) => marker::paint_source_handles(painter, h, hot),
+        (Some(Target::Listener(k)), _) => {
+            let Some(m) = ctx.listeners[k] else { return };
+            let c = ctx.centre(m.x, m.y);
+            let handle = pos(geom::listener_rotate_handle_pos(pt(c), m.yaw_deg));
+            let is_hot = matches!(hot, Some(Hit::ListenerRotate(i)) if i == k);
+            marker::paint_listener_rotate(painter, c, handle, is_hot);
+        }
+        _ => {}
     }
 }
 
 fn paint(painter: &egui::Painter, ctx: &PaintCtx) {
     let tf = ctx.tf;
-    let params = ctx.params;
-    paint_grid(painter, tf, ctx.rect, params);
+    marker::paint_canvas(painter, ctx.rect);
+    if ctx.params.snap_enabled() {
+        marker::paint_grid_dots(
+            painter,
+            tf,
+            ctx.params.grid_spacing(),
+            world_bounds(tf, ctx.rect),
+        );
+    }
+    marker::paint_floor(painter, tf, std::f32::consts::PI);
 
-    let shadow_fill = Color32::from_black_alpha(70);
-    let shadow_line = Stroke::new(1.0, Color32::from_black_alpha(110));
-    let screens: Vec<Option<SourceScreen>> = ctx
+    let centres: Vec<Pos2> = ctx
         .shapes
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            s.as_ref()
-                .map(|s| source_screen(tf, s, params.sources[i].z.value()))
-        })
+        .flatten()
+        .map(|s| (s.x, s.y))
+        .chain(ctx.listeners.iter().flatten().map(|m| (m.x, m.y)))
+        .map(|(x, y)| ctx.centre(x, y))
         .collect();
+    paint_fans(painter, ctx, marker::is_crowded(&centres));
 
-    // Direction guides are screen-sized so they never represent a physical range.
-    for (i, shape) in ctx.shapes.iter().enumerate() {
-        if let Some(s) = shape {
-            let c = pos(tf.to_screen((s.x, s.y)));
-            let (_, d) = geom::screen_axes(s.yaw_deg);
-            let forward = Vec2::new(-d.0, -d.1);
-            let side = Vec2::new(forward.y, -forward.x);
-            let active = ctx.selected == Some(Target::Source(i));
-            for j in 0..3 {
-                let radius = 33. + j as f32 * 10.;
-                let pts = (0..=24)
-                    .map(|n| {
-                        let a = (n as f32 - 12.) * 0.045;
-                        c + (forward * a.cos() + side * a.sin()) * radius
-                    })
-                    .collect();
-                let alpha = if active { 155 - j * 40 } else { 76 - j * 22 };
-                painter.add(egui::Shape::line(
-                    pts,
-                    Stroke::new(1.3, Color32::from_rgba_unmultiplied(255, 192, 100, alpha)),
-                ));
-            }
-        }
+    let handles = match ctx.selected {
+        Some(Target::Source(i)) => ctx.shapes[i].map(|s| geom::source_handles(tf, &s)),
+        _ => None,
+    };
+    if let Some(h) = &handles {
+        marker::paint_source_guides(painter, h);
     }
-    for (i, shape) in ctx.shapes.iter().enumerate() {
-        let (Some(shape), Some(screen)) = (shape, &screens[i]) else {
-            continue;
-        };
-        let z = params.sources[i].z.value();
-        if z != 0.0 {
-            let off = geom::shadow_offset(tf, z);
-            let c = pos(tf.to_screen((shape.x, shape.y)));
-            painter.add(egui::Shape::convex_polygon(
-                translated(&screen.hull, off),
-                shadow_fill,
-                PathStroke::NONE,
-            ));
-            painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
-        }
+    paint_underlays(painter, ctx);
+    paint_sources(painter, ctx);
+    paint_listeners(painter, ctx);
+    if let Some(at) = ctx.snap_highlight {
+        marker::paint_snap_highlight(painter, tf, at);
     }
-    for (k, m) in ctx.listeners.iter().enumerate() {
-        let Some(m) = m else { continue };
-        let z = params.listeners[k].z.value();
-        if z != 0.0 {
-            let off = geom::shadow_offset(tf, z);
-            let c = pos(tf.to_screen((m.x, m.y)));
-            painter.circle_filled(
-                c + Vec2::new(off.0, off.1),
-                geom::LISTENER_RING_RADIUS,
-                shadow_fill,
-            );
-            painter.line_segment([c, c + Vec2::new(off.0, off.1)], shadow_line);
-        }
-    }
-
-    for (i, shape) in ctx.shapes.iter().enumerate() {
-        let (Some(shape), Some(screen)) = (shape, &screens[i]) else {
-            continue;
-        };
-        let z = params.sources[i].z.value();
-        let selected = ctx.selected == Some(Target::Source(i));
-        let centre = pos(tf.to_screen((shape.x, shape.y)));
-        let end = |sign: f32| pos(tf.to_screen(geom::mouth_end(shape, sign)));
-        let (left, right) = (end(-1.0), end(1.0));
-        paint_horn(
-            painter,
-            &screen.faces,
-            &[left, right],
-            &screen.outline,
-            selected,
-            z < 0.0,
-        );
-        let (uw, ud) = geom::screen_axes(shape.yaw_deg);
-        // Just outside the mouth ends, nudged towards the front so they clear the lip.
-        if selected || ctx.live == Some(Target::Source(i)) {
-            for (label, end, sign) in [("L", left, -1.0), ("R", right, 1.0)] {
-                let shift = Vec2::new(
-                    uw.0 * sign * LETTER_OUTSET - ud.0 * LETTER_FRONT_OFFSET,
-                    uw.1 * sign * LETTER_OUTSET - ud.1 * LETTER_FRONT_OFFSET,
-                );
-                paint_letter(painter, end + shift, label);
-            }
-        }
-        let throat = pos(tf.to_screen(geom::throat_end(shape)));
-        let number = paint_number_badge(
-            painter,
-            throat + Vec2::new(ud.0, ud.1) * NUMBER_OUTSET,
-            i + 1,
-            13.0,
-            ctx.background,
-            selected,
-        );
-        if ctx.shows_height(Target::Source(i), z) && !selected {
-            let body_bottom = screen.hull.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-            let (x, bottom) = if number.bottom() > body_bottom {
-                (number.center().x, number.bottom())
-            } else {
-                (centre.x, body_bottom)
-            };
-            paint_height_label(painter, Pos2::new(x, bottom + 3.0), z);
-        }
-    }
-
-    // Handles go on top of every source body so that they are never hidden by a neighbour.
-    let mut live_sources: Vec<usize> = Vec::new();
-    for t in [ctx.selected, ctx.live].into_iter().flatten() {
-        if let Target::Source(i) = t {
-            if !live_sources.contains(&i) {
-                live_sources.push(i);
-            }
-        }
-    }
-    for i in live_sources {
-        let Some(shape) = ctx.shapes[i] else { continue };
-        for handle in Handle::ALL {
-            paint_handle_square(painter, pos(geom::handle_pos(tf, &shape, handle)));
-        }
-        let mouth_centre = pos(tf.to_screen((shape.x, shape.y)));
-        let rotate = pos(geom::rotate_handle_pos(tf, &shape));
-        painter.line_segment([mouth_centre, rotate], Stroke::new(1.2, SOURCE));
-        paint_rotate_circle(painter, rotate);
-    }
-
-    for (k, m) in ctx.listeners.iter().enumerate() {
-        let Some(m) = m else { continue };
-        let target = Target::Listener(k);
-        let z = params.listeners[k].z.value();
-        let centre = tf.to_screen((m.x, m.y));
-        let selected = ctx.selected == Some(target);
-        let dims = horn_mesh::ListenerDims::top_view(1.0 / tf.length(1.0));
-        let faces = horn_mesh::render(
-            &horn_mesh::listener_mesh((m.x, m.y), z, m.yaw_deg, &dims),
-            &horn_mesh::Top(*tf),
-        );
-        let all: Vec<Pt> = faces
-            .iter()
-            .flat_map(|f| f.points.iter().copied())
-            .collect();
-        let silhouette: Vec<Pos2> = horn_mesh::silhouette(&all).into_iter().map(pos).collect();
-        paint_listener_solid(
-            painter,
-            &faces,
-            circle_points(
-                pos(centre),
-                geom::LISTENER_RING_RADIUS - tf.length(dims.tube),
-            ),
-            ctx.background,
-            &silhouette,
-            selected,
-            z < 0.0,
-        );
-        painter.circle_filled(pos(centre), 3., LISTENER);
-        if selected || ctx.live == Some(target) {
-            paint_rotate_circle(
-                painter,
-                pos(geom::listener_rotate_handle_pos(centre, m.yaw_deg)),
-            );
-        }
-        let labels = geom::listener_layout(centre, m.yaw_deg);
-        paint_listener_name(painter, pos(labels.name_top), k, geom::LISTENER_NAME_FONT);
-        let badge = Rect::from_min_max(pos(labels.badge.0), pos(labels.badge.1));
-        paint_badge(painter, badge, params.listeners[k].binaural.value());
-        if ctx.shows_height(target, z) {
-            paint_height_label(
-                painter,
-                Pos2::new(badge.center().x, badge.bottom() + 3.0),
-                z,
-            );
-        }
-    }
-}
-
-fn paint_grid(painter: &egui::Painter, tf: &Transform, rect: egui::Rect, params: &StageParams) {
-    let (x0, y1) = tf.to_world((rect.left(), rect.top()));
-    let (x1, y0) = tf.to_world((rect.right(), rect.bottom()));
-    let floor = Rect::from_two_pos(
-        pos(tf.to_screen((-16., 16.))),
-        pos(tf.to_screen((16., -16.))),
-    );
-    painter.rect_filled(floor, 0., Color32::from_rgb(21, 28, 39));
-    let step = geom::visible_spacing(params.grid_spacing(), tf.length(1.) * 0.4);
-    for (horizontal, lo, hi) in [(false, x0, x1), (true, y0, y1)] {
-        for v in geom::grid_lines(lo.max(-16.), hi.min(16.), step) {
-            let (a, b) = if horizontal {
-                ((-16., v), (16., v))
-            } else {
-                ((v, -16.), (v, 16.))
-            };
-            painter.line_segment(
-                [pos(tf.to_screen(a)), pos(tf.to_screen(b))],
-                grid_stroke(v, params.snap_enabled()),
-            );
-        }
-    }
-    for (horizontal, lo, hi) in [(false, x0, x1), (true, y0, y1)] {
-        for v in geom::grid_lines(
-            lo.max(-16.),
-            hi.min(16.),
-            if tf.length(4.) < 50. { 8. } else { 4. },
-        ) {
-            let p = if horizontal {
-                Pos2::new(floor.left().max(rect.left()) + 8., tf.to_screen((0., v)).1)
-            } else {
-                Pos2::new(tf.to_screen((v, 0.)).0, rect.top() + 8.)
-            };
-            if horizontal && (p.y < rect.top() + 24. || p.y > rect.bottom() - 9.) {
-                continue;
-            }
-            if !horizontal && (p.x < rect.left() + 25. || p.x > rect.right() - 15.) {
-                continue;
-            }
-            painter.text(
-                p,
-                if horizontal {
-                    Align2::LEFT_CENTER
-                } else {
-                    Align2::CENTER_TOP
-                },
-                format!("{v:.0}"),
-                FontId::monospace(12.),
-                Color32::from_rgb(143, 160, 182),
-            );
-        }
-    }
+    paint_selected_handles(painter, ctx, handles.as_ref());
 }
 
 pub(crate) fn grid_stroke(v: f32, snap: bool) -> Stroke {

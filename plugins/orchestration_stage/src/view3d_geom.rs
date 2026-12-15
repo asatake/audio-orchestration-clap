@@ -10,9 +10,10 @@ use std::f32::consts::TAU;
 /// stay grabbable.
 pub const MIN_PICK_PX: f32 = 8.0;
 const RING_SEGMENTS: usize = 32;
-/// Pixels from a mouth end to its L / R letter, and from the throat to the number badge.
+/// Pixels from a mouth end to its L / R letter.
 const LETTER_OUTSET_PX: f32 = 9.0;
-const NUMBER_OUTSET_PX: f32 = 14.0;
+/// Pixels from the top of a horn's silhouette to the centre of its number badge.
+const NUMBER_RISE_PX: f32 = 17.0;
 
 /// One paintable and pickable object, projected for the current frame.
 #[derive(Clone, Debug)]
@@ -32,7 +33,7 @@ pub struct Item {
     pub faces: Vec<PaintFace>,
     /// Closed rim of the horn's mouth; empty for Listeners.
     pub mouth: Vec<Pt>,
-    /// Centre of a horn's number badge, beyond the throat.
+    /// Centre of a horn's number badge, above the top of its silhouette.
     pub number_at: Option<Pt>,
     /// Positions of the L and R letters, outside the mouth ends.
     pub letters_at: Option<(Pt, Pt)>,
@@ -112,13 +113,6 @@ fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
         .collect();
     let end = |p: Pt| proj.project([p.0, p.1, z]).map(|(q, _)| q);
     let (left, right) = (geom::mouth_end(s, -1.0), geom::mouth_end(s, 1.0));
-    let number_at = end(geom::throat_end(s)).map(|throat| {
-        let dir = unit((throat.0 - screen.0, throat.1 - screen.1)).unwrap_or((0.0, -1.0));
-        (
-            throat.0 + dir.0 * NUMBER_OUTSET_PX,
-            throat.1 + dir.1 * NUMBER_OUTSET_PX,
-        )
-    });
     let letters_at = end(left).zip(end(right)).map(|(l, r)| {
         let dir = unit((r.0 - l.0, r.1 - l.1)).unwrap_or((1.0, 0.0));
         (
@@ -132,17 +126,19 @@ fn source_item(proj: &Projection, i: usize, s: &Shape, z: f32) -> Option<Item> {
             ),
         )
     });
+    let body = horn_mesh::silhouette(&all);
+    let top = body.iter().map(|p| p.1).fold(f32::MAX, f32::min);
     Some(Item {
         target: Target::Source(i),
         depth,
         centre: screen,
         z,
-        body: horn_mesh::silhouette(&all),
+        body,
         shadow,
         stem,
         faces,
         mouth: proj.clip_polygon(&mesh.mouth_ring),
-        number_at,
+        number_at: (!all.is_empty()).then_some((screen.0, top - NUMBER_RISE_PX)),
         letters_at,
         hole: Vec::new(),
         name_top: None,
@@ -222,22 +218,43 @@ fn contains(polygon: &[Pt], p: Pt) -> bool {
     !(pos && neg)
 }
 
-fn in_rect(p: Pt, rect: (Pt, Pt)) -> bool {
-    p.0 >= rect.0 .0 && p.0 <= rect.1 .0 && p.1 >= rect.0 .1 && p.1 <= rect.1 .1
+/// What the 3D view needs from a projected object to pick and drag it.
+pub trait Pick {
+    fn target(&self) -> Target;
+    fn depth(&self) -> f32;
+    /// Height of the object, the plane a drag moves it in.
+    fn z(&self) -> f32;
+    /// The hit this object answers at `p`, from what is drawn.
+    fn pick(&self, p: Pt) -> Option<Hit3d>;
 }
 
-/// Walks `items` (sorted far to near) from the nearest one: an item's badge first, then its
-/// body or the pick radius around its centre.
-pub fn hit_test(items: &[Item], p: Pt) -> Option<Hit3d> {
-    items.iter().rev().find_map(|item| {
-        if let (Some(rect), Target::Listener(k)) = (item.badge, item.target) {
-            if in_rect(p, rect) {
+impl Pick for Item {
+    fn target(&self) -> Target {
+        self.target
+    }
+
+    fn depth(&self) -> f32 {
+        self.depth
+    }
+
+    fn z(&self) -> f32 {
+        self.z
+    }
+
+    fn pick(&self, p: Pt) -> Option<Hit3d> {
+        if let (Some(rect), Target::Listener(k)) = (self.badge, self.target) {
+            if geom::in_rect(p, rect) {
                 return Some(Hit3d::Badge(k));
             }
         }
-        let near_centre = (p.0 - item.centre.0).hypot(p.1 - item.centre.1) <= MIN_PICK_PX;
-        (near_centre || contains(&item.body, p)).then_some(Hit3d::Body(item.target))
-    })
+        let near_centre = (p.0 - self.centre.0).hypot(p.1 - self.centre.1) <= MIN_PICK_PX;
+        (near_centre || contains(&self.body, p)).then_some(Hit3d::Body(self.target))
+    }
+}
+
+/// Walks `items` (sorted far to near) from the nearest one and returns the first that answers.
+pub fn hit_test<T: Pick>(items: &[T], p: Pt) -> Option<Hit3d> {
+    items.iter().rev().find_map(|item| item.pick(p))
 }
 
 #[cfg(test)]
@@ -408,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn number_and_letters_sit_outside_the_horn_on_screen() {
+    fn number_sits_above_the_horn_and_letters_beside_the_mouth() {
         let proj = Projection::new(camera(0.0, 89.0, 40.0), RECT);
         let shape = Shape {
             x: 0.0,
@@ -419,11 +436,10 @@ mod tests {
         };
         let items = scene_items(&proj, &[Some(shape)], &[], &[0.0], &[]);
         let item = &items[0];
-        let throat = proj.project([0.0, 3.0, 0.0]).unwrap().0;
+        let top = item.body.iter().map(|p| p.1).fold(f32::MAX, f32::min);
         let number = item.number_at.unwrap();
-        // The throat is up the screen; the number is pushed further up by 14 px.
-        assert!((number.0 - throat.0).abs() < 1e-2);
-        assert!((throat.1 - number.1 - NUMBER_OUTSET_PX).abs() < 1e-2);
+        assert!((number.0 - item.centre.0).abs() < 1e-2);
+        assert!((top - number.1 - NUMBER_RISE_PX).abs() < 1e-2);
         let (l, r) = item.letters_at.unwrap();
         let left = proj.project([-2.0, 0.0, 0.0]).unwrap().0;
         let right = proj.project([2.0, 0.0, 0.0]).unwrap().0;

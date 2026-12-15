@@ -1,6 +1,7 @@
 mod camera;
 mod editor;
 mod horn_mesh;
+mod marker;
 mod params;
 mod stage_geom;
 mod stage_view;

@@ -1,8 +1,8 @@
+use crate::marker::{BORDER, CANVAS_EDGE, LISTENER, SOURCE, TEXT, TEXT_MUTED, TOOLBAR_BG};
 use crate::params::{StageParams, ViewMode};
 use crate::stage_geom::Target;
 use crate::stage_geom::GRID_SPACINGS;
 use crate::stage_view::StageView;
-use crate::stage_view::{CANVAS, LISTENER, SOURCE};
 use egui::{vec2, Color32, RichText, Stroke, Ui};
 use nice_plug::prelude::*;
 use nice_plug_core::context::gui::GuiContext;
@@ -62,17 +62,14 @@ fn grid_label(spacing: f32) -> String {
     format!("{spacing} m")
 }
 
-const BAR: Color32 = Color32::from_rgb(29, 34, 43);
 const KEY: Color32 = Color32::from_rgb(46, 54, 67);
-const TEXT: Color32 = Color32::from_rgb(238, 242, 248);
-const MUTED: Color32 = Color32::from_rgb(170, 184, 201);
 
 fn key(ui: &mut Ui, label: &str, width: f32, active: bool, enabled: bool) -> bool {
-    let color = if active { CANVAS } else { TEXT };
+    let color = if active { CANVAS_EDGE } else { TEXT };
     let button = egui::Button::new(RichText::new(label).size(14.).color(color))
         .min_size(vec2(width, 28.))
         .corner_radius(5.)
-        .stroke(Stroke::NONE)
+        .stroke(Stroke::new(1., if active { LISTENER } else { BORDER }))
         .fill(if active { LISTENER } else { KEY });
     let r = ui
         .add_enabled(enabled, button)
@@ -220,7 +217,7 @@ fn status(ui: &mut Ui, params: &StageParams, view: &mut StageView) {
         ui.label(RichText::new(title).color(color).size(15.));
         for (name, value) in [("X", x), ("Y", y), ("Z", z), ("Yaw", yaw)] {
             ui.add_space(11.);
-            ui.label(RichText::new(name).color(MUTED).size(13.));
+            ui.label(RichText::new(name).color(TEXT_MUTED).size(13.));
             let text = if name == "Yaw" {
                 format!("{value:.1}°")
             } else {
@@ -234,7 +231,7 @@ fn status(ui: &mut Ui, params: &StageParams, view: &mut StageView) {
         } else {
             "Drag to orbit     /     Scroll to zoom     /     Right-drag for height"
         };
-        ui.label(RichText::new(hint).size(13.).color(MUTED));
+        ui.label(RichText::new(hint).size(13.).color(TEXT_MUTED));
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if key(ui, "Reset view", 88., false, true) {
@@ -279,11 +276,11 @@ fn status(ui: &mut Ui, params: &StageParams, view: &mut StageView) {
 
 fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
     let r = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(r, 0., BAR);
+    ui.painter().rect_filled(r, 0., TOOLBAR_BG);
     let mut canvas = r;
     canvas.min.y += 56.;
     canvas.max.y -= 44.;
-    ui.painter().rect_filled(canvas, 0., CANVAS);
+    ui.painter().rect_filled(canvas, 0., CANVAS_EDGE);
     let row = |ui: &mut Ui, y: f32, h: f32| {
         let rect =
             egui::Rect::from_min_size(egui::pos2(r.left() + 16., y), vec2(r.width() - 32., h));
@@ -297,7 +294,7 @@ fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
     let footer = row(ui, canvas.bottom(), 44.);
     let mut stage = ui.new_child(egui::UiBuilder::new().max_rect(canvas));
     stage.set_clip_rect(ui.clip_rect().intersect(canvas));
-    stage.visuals_mut().panel_fill = CANVAS;
+    stage.visuals_mut().panel_fill = CANVAS_EDGE;
     ui.advance_cursor_after_rect(r);
     (header, stage, footer)
 }
