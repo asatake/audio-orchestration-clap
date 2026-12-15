@@ -7,7 +7,7 @@
 | macOS（Apple Silicon / Intel） | [OrchestrationStage-macos-clap.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-macos-clap.zip) | [OrchestrationStage-macos-vst3.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-macos-vst3.zip) |
 | Windows（x64） | [OrchestrationStage-windows-clap.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-windows-clap.zip) | [OrchestrationStage-windows-vst3.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-windows-vst3.zip) |
 
-zip にはプラグイン本体と、`LICENSE`・`NOTICE`・`licenses/` が入っている。インストールの前に Studio Pro を終了しておく。
+zip にはプラグイン本体と、このマニュアルの PDF（日本語・英語）、`LICENSE`・`NOTICE`・`licenses/` が入っている。インストールの前に Studio Pro を終了しておく。
 
 macOS 版は Apple の公証を受けていない（ad-hoc 署名のみ）。ブラウザでダウンロードしたものは隔離属性が付き、そのままでは DAW が読み込めないので、下の手順で外す。
 

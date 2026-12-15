@@ -8,7 +8,7 @@ DAW 上の複数のオーディオ入力を上から見た平面に配置し、�
 
 ![Orchestration Stage の画面](docs/manual/img/sample_top.png)
 
-操作方法はマニュアル（[日本語](docs/manual/ja/src/introduction.md) / [English](docs/manual/en/src/introduction.md)）を参照。
+操作方法はマニュアル（[日本語](https://asatake.github.io/audio-orchestration-clap/ja/) / [English](https://asatake.github.io/audio-orchestration-clap/en/)）を参照。
 
 音源と Listener は平面上の位置（x, y ∈ [-16, 16] m）に加えて高さ（z ∈ [-16, 16] m）と水平方向の向きを持つ。ステレオでは前後を区別できないため、後方の音源は前方の鏡像の位置に聞こえる。
 
@@ -23,7 +23,7 @@ DAW 上の複数のオーディオ入力を上から見た平面に配置し、�
 | macOS（Apple Silicon / Intel） | [OrchestrationStage-macos-clap.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-macos-clap.zip) | [OrchestrationStage-macos-vst3.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-macos-vst3.zip) |
 | Windows（x64） | [OrchestrationStage-windows-clap.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-windows-clap.zip) | [OrchestrationStage-windows-vst3.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-windows-vst3.zip) |
 
-zip にはプラグイン本体と、`LICENSE`・`NOTICE`・`licenses/` が入っている。インストールの前に Studio Pro を終了しておく。
+zip にはプラグイン本体と、マニュアルの PDF（日本語・英語）、`LICENSE`・`NOTICE`・`licenses/` が入っている。インストールの前に Studio Pro を終了しておく。
 
 macOS 版は Apple の公証を受けていない（ad-hoc 署名のみ）。ブラウザでダウンロードしたものは隔離属性が付き、そのままでは DAW が読み込めないので、下の手順で外す。
 
@@ -112,7 +112,7 @@ cp -R target/bundled/OrchestrationStage.vst3 ~/Library/Audio/Plug-Ins/VST3/
 - 出力は `Listener 1` がトラック本体、`Listener 2` / `Listener 3` はインストゥルメントの出力を展開すると別チャンネルとして現れる。無効な Listener の出力は無音。
 - 全出力に固定のレイテンシ（48 kHz で 144 sample = 3.0 ms）があり、ホストへ報告される。
 
-画面の操作とパラメータはマニュアル（[日本語](docs/manual/ja/src/introduction.md) / [English](docs/manual/en/src/introduction.md)）を参照。
+画面の操作とパラメータはマニュアル（[日本語](https://asatake.github.io/audio-orchestration-clap/ja/) / [English](https://asatake.github.io/audio-orchestration-clap/en/)）を参照。
 
 ## Orchestration Routing Probe
 
