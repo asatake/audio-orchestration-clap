@@ -267,8 +267,8 @@ impl<V: Variant> Plugin for RoutingProbe<V> {
                 self.api,
                 V::TAG,
                 ptrs(buffer),
-                aux.inputs.first().map(|b| ptrs(b)),
-                aux.outputs.iter().map(|b| ptrs(b)).collect::<Vec<_>>(),
+                aux.inputs.first().map(ptrs),
+                aux.outputs.iter().map(ptrs).collect::<Vec<_>>(),
             ));
         }
 
