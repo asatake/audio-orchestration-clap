@@ -26,18 +26,14 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xa4, 0xb5, 0xc8);
 const MARKER_FILL: Color32 = Color32::from_rgb(19, 25, 33);
 const INK: Color32 = Color32::from_rgb(152, 189, 218);
 
-/// Radial falloff `(radius share, alpha share)` of a glow, and of the canvas gradient.
-const GLOW_STOPS: [(f32, f32); 3] = [(0.36, 0.58), (0.68, 0.15), (1., 0.)];
 /// The canvas gradient reaches `CANVAS_GLOW_SCALE` of the canvas size from the centre, so it
 /// has faded out at the nearest edge and only the corners show the pure edge colour.
-const CANVAS_STOPS: [(f32, f32); 3] = [(0.3, 0.85), (0.62, 0.38), (1., 0.)];
 const CANVAS_GLOW_SCALE: f32 = 0.55;
 const GLOW_SEGMENTS: usize = 64;
+const GLOW_RINGS: usize = 20;
 
 const RING_STROKE: f32 = 1.6;
 const SELECTION_GAP: f32 = 5.;
-const SELECTED_HALO: f32 = 56.;
-const SELECTED_HALO_ALPHA: u8 = 63;
 const SNAP_MARK_GAP: f32 = 3.;
 const SNAP_MARK_LEN: f32 = 6.;
 const GLOW_RADIUS: (f32, f32) = (40., 58.);
@@ -47,9 +43,9 @@ const OUTLINE_ALPHA: u8 = 150;
 const FAN_PX: f32 = 100.;
 const FAN_EXTENT_M: (f32, f32) = (1.4, 4.5);
 const FAN_HALF_ANGLE: f32 = 0.55;
-const FAN_ROWS: usize = 5;
-const FAN_COLS: usize = 32;
-const FAN_RIM_ROW: usize = 4;
+const FAN_ROWS: usize = 20;
+const FAN_COLS: usize = 40;
+const FAN_RIM_ROW: usize = 16;
 /// Two markers closer than this many pixels make the scene crowded.
 const CROWD_PX: f32 = 56.;
 const CROWDED_DIM: f32 = 0.4;
@@ -124,16 +120,24 @@ pub struct MarkerStyle {
     pub glow_level: f32,
 }
 
-/// Radial falloff in a single mesh instead of a stack of translucent circles.
-fn radial(p: &Painter, c: Pos2, size: Vec2, color: Color32, alpha: f32, stops: &[(f32, f32)]) {
+/// Soft bell that reaches 0 at `t = 1` with zero slope, so the edge of a gradient never shows.
+fn bell(t: f32) -> f32 {
+    let q = 1. - t * t;
+    q * q
+}
+
+/// Radial gradient in a single mesh with `GLOW_RINGS` rings; `colour_at(t)` is the vertex colour
+/// at the radius share `t`.
+fn radial(p: &Painter, c: Pos2, size: Vec2, colour_at: impl Fn(f32) -> Color32) {
     let mut m = Mesh::default();
-    m.colored_vertex(c, fade(color, alpha));
+    m.colored_vertex(c, colour_at(0.));
     let n = GLOW_SEGMENTS as u32;
-    for (j, &(r, a)) in stops.iter().enumerate() {
-        let j = j as u32;
+    for j in 0..GLOW_RINGS as u32 {
+        let t = (j + 1) as f32 / GLOW_RINGS as f32;
+        let colour = colour_at(t);
         for i in 0..n {
             let angle = i as f32 * TAU / n as f32;
-            m.colored_vertex(c + Vec2::angled(angle) * size * r, fade(color, a * alpha));
+            m.colored_vertex(c + Vec2::angled(angle) * size * t, colour);
             let k = 1 + j * n + i;
             let next = 1 + j * n + (i + 1) % n;
             if j == 0 {
@@ -148,20 +152,16 @@ fn radial(p: &Painter, c: Pos2, size: Vec2, color: Color32, alpha: f32, stops: &
 }
 
 pub fn glow(p: &Painter, c: Pos2, size: Vec2, color: Color32, alpha: u8) {
-    radial(p, c, size, color, f32::from(alpha), &GLOW_STOPS);
+    radial(p, c, size, |t| fade(color, bell(t) * f32::from(alpha)));
 }
 
-/// Dark canvas with a soft lighter area around the centre of `rect`.
+/// Dark canvas with a soft lighter area around the centre of `rect`. The gradient is opaque and
+/// ends in the edge colour, so it has no visible boundary against the fill.
 pub fn paint_canvas(p: &Painter, rect: Rect) {
     p.rect_filled(rect, 0., CANVAS_EDGE);
-    radial(
-        p,
-        rect.center(),
-        rect.size() * CANVAS_GLOW_SCALE,
-        CANVAS_CENTRE,
-        255.,
-        &CANVAS_STOPS,
-    );
+    radial(p, rect.center(), rect.size() * CANVAS_GLOW_SCALE, |t| {
+        CANVAS_EDGE.lerp_to_gamma(CANVAS_CENTRE, bell(t))
+    });
 }
 
 fn floor_point(map: &dyn WorldMap, r: f32, angle: f32) -> Option<Pos2> {
@@ -378,7 +378,8 @@ pub fn paint_yaw_fan(p: &Painter, map: &dyn WorldMap, fan: &Fan) {
                 fan.origin[2],
             ];
             let q = map.map(at);
-            let alpha = (1. - t) * (1. - u * u * 0.82) * peak;
+            let s = 1. - t;
+            let alpha = s * s * (3. - 2. * s) * (1. - u * u * 0.82) * peak;
             mesh.colored_vertex(q.unwrap_or(Pos2::ZERO), fade(fan.color, alpha));
             ok[j * cols + i] = q.is_some();
             if j == FAN_RIM_ROW {
@@ -412,12 +413,10 @@ pub fn paint_yaw_fan(p: &Painter, map: &dyn WorldMap, fan: &Fan) {
     flush(p, &mut run, stroke);
 }
 
-/// Halos of a marker. They are soft and wide, so every marker's underlay goes below every
-/// disc: otherwise one object's halo would wash over its neighbours.
+/// Level halo of a marker: a single soft gradient, absent at level 0. It is wide, so every
+/// marker's underlay goes below every disc: otherwise one object's halo would wash over its
+/// neighbours. Selection is shown by the ring only, never by a second halo.
 pub fn paint_underlay(p: &Painter, c: Pos2, color: Color32, style: MarkerStyle) {
-    if style.selected {
-        glow(p, c, Vec2::splat(SELECTED_HALO), color, SELECTED_HALO_ALPHA);
-    }
     let level = style.glow_level.clamp(0., 1.);
     if level > 0. {
         let size = GLOW_RADIUS.0 + (GLOW_RADIUS.1 - GLOW_RADIUS.0) * level;
@@ -473,12 +472,13 @@ pub fn paint_source_marker(p: &Painter, c: Pos2, r: f32, number: usize, style: M
     );
 }
 
-/// Listener marker: headphone glyph on a disc, with its `L1 · ST` / `L2 · BI` badge in `badge`.
+/// Listener marker: headphone glyph on a disc, with its `L1 · ST` / `L2 · BI` badge in `badge`;
+/// a compact badge shows `L2` alone.
 pub fn paint_listener_marker(
     p: &Painter,
     c: Pos2,
     r: f32,
-    badge: Rect,
+    badge: geom::BadgeSlot,
     index: usize,
     binaural: bool,
     style: MarkerStyle,
@@ -503,6 +503,8 @@ pub fn paint_listener_marker(
             fg,
         );
     }
+    let compact = badge.compact;
+    let badge = Rect::from_min_max(pos(badge.rect.0), pos(badge.rect.1));
     p.rect(
         badge,
         BADGE_CORNER,
@@ -510,11 +512,16 @@ pub fn paint_listener_marker(
         Stroke::new(1., tint(LISTENER, 90)),
         StrokeKind::Inside,
     );
-    let mode = if binaural { "BI" } else { "ST" };
+    let text = if compact {
+        format!("L{}", index + 1)
+    } else {
+        let mode = if binaural { "BI" } else { "ST" };
+        format!("L{} · {mode}", index + 1)
+    };
     p.text(
         badge.center(),
         Align2::CENTER_CENTER,
-        format!("L{} · {mode}", index + 1),
+        text,
         FontId::monospace(BADGE_FONT),
         LISTENER,
     );

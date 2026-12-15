@@ -23,6 +23,11 @@ const SELECTION_RING_GAP: f32 = 5.0;
 /// Half size of a Listener's mode badge and the pixels from the marker's edge to its centre.
 const BADGE_HALF: Pt = (34.0, 11.0);
 const BADGE_DROP: f32 = 18.0;
+/// Half width of the compact badge that shows only `L2` when full badges would overlap.
+const COMPACT_BADGE_HALF_W: f32 = 15.0;
+/// Pixels between a nudged badge and the one it avoids.
+const BADGE_NUDGE_GAP: f32 = 2.0;
+const MAX_BADGE_NUDGES: usize = 3;
 /// Pixel radius of the Listener ring in `horn_mesh::ListenerDims::top_view`.
 #[cfg(test)]
 pub const LISTENER_RING_RADIUS: f32 = 13.0;
@@ -317,6 +322,68 @@ pub fn marker_badge(centre: Pt, radius: f32) -> (Pt, Pt) {
     )
 }
 
+/// A Listener's mode badge as laid out for the frame: its rect, and whether it dropped the mode
+/// text to make room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BadgeSlot {
+    pub rect: (Pt, Pt),
+    pub compact: bool,
+}
+
+fn rects_overlap(a: (Pt, Pt), b: (Pt, Pt)) -> bool {
+    a.0 .0 < b.1 .0 && b.0 .0 < a.1 .0 && a.0 .1 < b.1 .1 && b.0 .1 < a.1 .1
+}
+
+/// Lays out the badge of every Listener given as `(centre, radius)` per slot. The selected
+/// Listener goes first and always keeps its full badge; the others, in slot order, shrink to a
+/// compact badge and then step down until they clear the badges already placed. Painting and hit
+/// testing both use this, so what is drawn is what is hit.
+pub fn layout_badges(
+    markers: &[Option<(Pt, f32)>],
+    selected: Option<usize>,
+) -> Vec<Option<BadgeSlot>> {
+    let order = selected
+        .into_iter()
+        .chain((0..markers.len()).filter(|&k| Some(k) != selected));
+    let mut slots = vec![None; markers.len()];
+    let mut placed: Vec<(Pt, Pt)> = Vec::new();
+    for k in order {
+        let Some((centre, radius)) = markers.get(k).copied().flatten() else {
+            continue;
+        };
+        let full = marker_badge(centre, radius);
+        let slot = if Some(k) == selected || !placed.iter().any(|r| rects_overlap(*r, full)) {
+            BadgeSlot {
+                rect: full,
+                compact: false,
+            }
+        } else {
+            let (min, max) = full;
+            let mid = (min.0 + max.0) * 0.5;
+            let height = max.1 - min.1;
+            let step = height + BADGE_NUDGE_GAP;
+            let mut rect = full;
+            for n in 0..=MAX_BADGE_NUDGES {
+                let dy = n as f32 * step;
+                rect = (
+                    (mid - COMPACT_BADGE_HALF_W, min.1 + dy),
+                    (mid + COMPACT_BADGE_HALF_W, max.1 + dy),
+                );
+                if !placed.iter().any(|r| rects_overlap(*r, rect)) {
+                    break;
+                }
+            }
+            BadgeSlot {
+                rect,
+                compact: true,
+            }
+        };
+        placed.push(slot.rect);
+        slots[k] = Some(slot);
+    }
+    slots
+}
+
 /// Where a Listener's name and mode badge sit in the solid 3D view, in screen pixels. Never
 /// rotated.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -384,9 +451,32 @@ fn selected_handle_hit(
     }
 }
 
-fn listener_hit(tf: &Transform, m: &ListenerGeom, i: usize, p: Pt) -> Option<Hit> {
+/// Badge layout of the Top view's Listeners.
+pub fn top_badges(
+    tf: &Transform,
+    listeners: &[Option<ListenerGeom>],
+    selected: Option<Target>,
+) -> Vec<Option<BadgeSlot>> {
+    let markers: Vec<_> = listeners
+        .iter()
+        .map(|m| m.map(|m| (tf.to_screen((m.x, m.y)), MARKER_RADIUS)))
+        .collect();
+    let selected = match selected {
+        Some(Target::Listener(k)) => Some(k),
+        _ => None,
+    };
+    layout_badges(&markers, selected)
+}
+
+fn listener_hit(
+    tf: &Transform,
+    m: &ListenerGeom,
+    badge: Option<BadgeSlot>,
+    i: usize,
+    p: Pt,
+) -> Option<Hit> {
     let c = tf.to_screen((m.x, m.y));
-    if in_rect(p, marker_badge(c, MARKER_RADIUS)) {
+    if badge.is_some_and(|b| in_rect(p, b.rect)) {
         Some(Hit::ListenerBadge(i))
     } else {
         marker_contains(c, p).then_some(Hit::Listener(i))
@@ -403,6 +493,7 @@ pub fn hit_test(
     selected: Option<Target>,
     p: Pt,
 ) -> Option<Hit> {
+    let badges = top_badges(tf, listeners, selected);
     selected
         .and_then(|t| selected_handle_hit(tf, shapes, listeners, t, p))
         .or_else(|| {
@@ -410,7 +501,7 @@ pub fn hit_test(
                 .iter()
                 .enumerate()
                 .rev()
-                .find_map(|(i, m)| listener_hit(tf, &(*m)?, i, p))
+                .find_map(|(i, m)| listener_hit(tf, &(*m)?, badges[i], i, p))
         })
         .or_else(|| {
             shapes.iter().enumerate().rev().find_map(|(i, s)| {
@@ -787,6 +878,83 @@ mod tests {
     fn badge_centre(t: &Transform, x: f32, y: f32) -> Pt {
         let (min, max) = marker_badge(t.to_screen((x, y)), MARKER_RADIUS);
         ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5)
+    }
+
+    fn crowded_listeners() -> [Option<ListenerGeom>; 3] {
+        [-2.0, 0.0, 2.0].map(|x| {
+            Some(ListenerGeom {
+                x,
+                y: -4.0,
+                yaw_deg: 0.0,
+            })
+        })
+    }
+
+    fn tight_transform() -> Transform {
+        // 30 px per metre puts neighbouring Listeners 60 px apart, closer than a full badge.
+        Transform::fit((0.0, 0.0, 340.0, 340.0))
+    }
+
+    #[test]
+    fn overlapping_badges_are_compacted_and_never_overlap() {
+        let t = tight_transform();
+        let listeners = crowded_listeners();
+        let slots = top_badges(&t, &listeners, None);
+        let slots: Vec<_> = slots.into_iter().flatten().collect();
+        assert!(!slots[0].compact);
+        assert!(slots[1].compact && slots[2].compact);
+        for (i, a) in slots.iter().enumerate() {
+            for b in &slots[i + 1..] {
+                assert!(!rects_overlap(a.rect, b.rect), "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_compact_badge_steps_down_when_it_still_collides() {
+        let at = |x: f32| Some(((x, 0.0), 14.0));
+        let slots = layout_badges(&[at(0.0), at(5.0), at(10.0)], None);
+        let [a, b, c] = [0, 1, 2].map(|k| slots[k].unwrap());
+        assert!(b.compact && c.compact);
+        assert!(b.rect.0 .1 > a.rect.0 .1 && c.rect.0 .1 > b.rect.0 .1);
+        assert!(!rects_overlap(b.rect, c.rect));
+    }
+
+    #[test]
+    fn the_selected_listener_keeps_its_full_badge() {
+        let t = tight_transform();
+        let listeners = crowded_listeners();
+        let slots = top_badges(&t, &listeners, Some(Target::Listener(2)));
+        assert!(!slots[2].unwrap().compact);
+        assert!(slots[0].unwrap().compact && slots[1].unwrap().compact);
+        for k in [0, 1] {
+            assert!(!rects_overlap(
+                slots[2].unwrap().rect,
+                slots[k].unwrap().rect
+            ));
+        }
+    }
+
+    #[test]
+    fn the_hit_rect_of_a_badge_is_the_drawn_rect() {
+        let t = tight_transform();
+        let listeners = crowded_listeners();
+        for selected in [None, Some(Target::Listener(1))] {
+            let slots = top_badges(&t, &listeners, selected);
+            for (k, slot) in slots.iter().enumerate() {
+                let (min, max) = slot.unwrap().rect;
+                let inside = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+                assert_eq!(
+                    hit_test(&t, &[], &listeners, selected, inside),
+                    Some(Hit::ListenerBadge(k))
+                );
+                let outside = (max.0 + 1.0, max.1 + 1.0);
+                assert!(!matches!(
+                    hit_test(&t, &[], &listeners, selected, outside),
+                    Some(Hit::ListenerBadge(j)) if j == k
+                ));
+            }
+        }
     }
 
     #[test]

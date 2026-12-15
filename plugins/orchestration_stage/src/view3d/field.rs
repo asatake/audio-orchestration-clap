@@ -36,8 +36,8 @@ pub(super) struct FieldItem {
     centre: Pt,
     depth: f32,
     radius: f32,
-    /// Mode badge `(min, max)` of a Listener, and its mode.
-    badge: Option<(Pt, Pt)>,
+    /// Mode badge of a Listener, as laid out for the frame, and its mode.
+    badge: Option<geom::BadgeSlot>,
     binaural: bool,
     /// Vertical line from the marker to the z = 0 plane.
     stem: Option<(Pt, Pt)>,
@@ -57,8 +57,8 @@ impl Pick for FieldItem {
     }
 
     fn pick(&self, p: Pt) -> Option<Hit3d> {
-        if let (Some(rect), Target::Listener(k)) = (self.badge, self.target) {
-            if geom::in_rect(p, rect) {
+        if let (Some(slot), Target::Listener(k)) = (self.badge, self.target) {
+            if geom::in_rect(p, slot.rect) {
                 return Some(Hit3d::Badge(k));
             }
         }
@@ -70,7 +70,6 @@ impl Pick for FieldItem {
 fn item(proj: &Projection, target: Target, world: [f32; 3], heading_deg: f32) -> Option<FieldItem> {
     let (centre, depth) = proj.project(world)?;
     let radius = radius(depth, proj);
-    let is_listener = matches!(target, Target::Listener(_));
     let stem = if world[2] == 0. {
         None
     } else {
@@ -83,7 +82,7 @@ fn item(proj: &Projection, target: Target, world: [f32; 3], heading_deg: f32) ->
         centre,
         depth,
         radius,
-        badge: is_listener.then(|| geom::marker_badge(centre, radius)),
+        badge: None,
         binaural: false,
         stem,
     })
@@ -109,6 +108,22 @@ pub(super) fn items(proj: &Projection, slots: &Slots) -> Vec<FieldItem> {
         Some(it)
     });
     let mut items: Vec<FieldItem> = sources.chain(listeners).collect();
+    let mut markers = vec![None; slots.listeners.len()];
+    for it in &items {
+        if let Target::Listener(k) = it.target {
+            markers[k] = Some((it.centre, it.radius));
+        }
+    }
+    let selected = match slots.selected {
+        Some(Target::Listener(k)) => Some(k),
+        _ => None,
+    };
+    let badges = geom::layout_badges(&markers, selected);
+    for it in &mut items {
+        if let Target::Listener(k) = it.target {
+            it.badge = badges[k];
+        }
+    }
     items.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     items
 }
@@ -159,9 +174,9 @@ fn paint_marker(p: &Painter, item: &FieldItem, state: &SceneState) {
         (Target::Source(i), _) => {
             marker::paint_source_marker(p, c, item.radius, i + 1, style);
         }
-        (Target::Listener(k), Some((min, max))) => {
-            let badge = Rect::from_min_max(pos(min), pos(max));
-            marker::paint_listener_marker(p, c, item.radius, badge, k, item.binaural, style);
+        (Target::Listener(k), Some(slot)) => {
+            let badge = Rect::from_min_max(pos(slot.rect.0), pos(slot.rect.1));
+            marker::paint_listener_marker(p, c, item.radius, slot, k, item.binaural, style);
             bottom = badge.bottom();
         }
         (Target::Listener(_), None) => {}
@@ -257,6 +272,7 @@ mod tests {
             source_z: &[],
             listener_z: z,
             binaural: &[false; 8],
+            selected: None,
         };
         items(proj, &slots)
     }
@@ -271,7 +287,7 @@ mod tests {
             Some(Hit3d::Body(Target::Listener(1)))
         );
         assert!(m.stem.is_some());
-        let (a, b) = m.badge.unwrap();
+        let (a, b) = m.badge.unwrap().rect;
         assert_eq!(
             hit_test(&scene, pt(pos(a).lerp(pos(b), 0.5))),
             Some(Hit3d::Badge(1))
@@ -281,6 +297,35 @@ mod tests {
             None
         );
         assert!(hit_test(&scene, (m.centre.0 + m.radius - 0.5, m.centre.1)).is_some());
+    }
+
+    #[test]
+    fn crowded_field_badges_are_compacted_and_hit_where_drawn() {
+        let proj = Projection::new(Camera::default(), RECT);
+        let listeners = [listener(-0.5, 0.), listener(0., 0.), listener(0.5, 0.)];
+        let slots = Slots {
+            shapes: &[],
+            listeners: &listeners,
+            source_z: &[],
+            listener_z: &[0.; 3],
+            binaural: &[false; 3],
+            selected: Some(Target::Listener(1)),
+        };
+        let scene = items(&proj, &slots);
+        let badge = |k: usize| {
+            scene
+                .iter()
+                .find(|i| i.target == Target::Listener(k))
+                .and_then(|i| i.badge)
+                .unwrap()
+        };
+        assert!(!badge(1).compact);
+        assert!(badge(0).compact || badge(2).compact);
+        for k in 0..3 {
+            let (a, b) = badge(k).rect;
+            let mid = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+            assert_eq!(hit_test(&scene, mid), Some(Hit3d::Badge(k)));
+        }
     }
 
     #[test]
@@ -319,6 +364,7 @@ mod tests {
             source_z: &[1.5],
             listener_z: &[],
             binaural: &[],
+            selected: None,
         };
         let scene = items(&proj, &slots);
         assert_eq!(scene[0].world, [1., 2., 1.5]);

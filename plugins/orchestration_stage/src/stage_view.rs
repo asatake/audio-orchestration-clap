@@ -971,17 +971,19 @@ fn paint_sources(painter: &egui::Painter, ctx: &PaintCtx) {
 }
 
 fn paint_listeners(painter: &egui::Painter, ctx: &PaintCtx) {
+    let badges = geom::top_badges(ctx.tf, ctx.listeners, ctx.selected);
     for (k, listener) in ctx.listeners.iter().enumerate() {
-        let Some(m) = listener else { continue };
+        let (Some(m), Some(slot)) = (listener, badges[k]) else {
+            continue;
+        };
         let target = Target::Listener(k);
         let c = ctx.centre(m.x, m.y);
-        let (min, max) = geom::marker_badge(pt(c), geom::MARKER_RADIUS);
-        let badge = Rect::from_min_max(pos(min), pos(max));
+        let badge = Rect::from_min_max(pos(slot.rect.0), pos(slot.rect.1));
         marker::paint_listener_marker(
             painter,
             c,
             geom::MARKER_RADIUS,
-            badge,
+            slot,
             k,
             ctx.params.listeners[k].binaural.value(),
             ctx.style(target),

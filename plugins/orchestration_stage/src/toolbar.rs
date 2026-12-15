@@ -36,13 +36,15 @@ const PRESSED_FILL: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x16);
 const SELECTED_FILL: Color32 = Color32::from_rgb(0x1f, 0x4a, 0x4f);
 const DISABLED_TEXT: Color32 = Color32::from_rgb(0x4d, 0x5b, 0x6c);
 
-/// Footer column widths. Numbers are right-aligned inside cells sized for the longest value
-/// (`−16.00 m`, `−180°`, `100%`), so values never shift the layout while dragging.
+/// Footer columns: each label sits `LABEL_VALUE_GAP` before its value, which is left-aligned in a
+/// cell sized for the longest value (`−16.00 m`, `−180°`, `100%`), so values never shift the
+/// layout while dragging. Label cells are the label text plus that gap.
 const FOOTER_TITLE_W: f32 = 92.;
-const FOOTER_GAP: f32 = 10.;
-const FOOTER_AXIS_LABEL_W: f32 = 16.;
-const FOOTER_YAW_LABEL_W: f32 = 28.;
-const FOOTER_DIR_LABEL_W: f32 = 24.;
+const FOOTER_GAP: f32 = 14.;
+const LABEL_VALUE_GAP: f32 = 6.;
+const FOOTER_AXIS_LABEL_W: f32 = 9. + LABEL_VALUE_GAP;
+const FOOTER_YAW_LABEL_W: f32 = 25. + LABEL_VALUE_GAP;
+const FOOTER_DIR_LABEL_W: f32 = 19. + LABEL_VALUE_GAP;
 const COORD_CHARS: usize = 8;
 const YAW_CHARS: usize = 5;
 const DIR_CHARS: usize = 4;
@@ -476,6 +478,17 @@ fn mono(ui: &mut Ui, width: f32, text: &str) {
     );
 }
 
+fn value(ui: &mut Ui, width: f32, text: &str) {
+    text_cell(
+        ui,
+        width,
+        Align2::LEFT_CENTER,
+        text,
+        FontId::monospace(FOOTER_FONT),
+        TEXT,
+    );
+}
+
 fn label(ui: &mut Ui, width: f32, text: &str) {
     text_cell(
         ui,
@@ -548,8 +561,8 @@ fn dir_cell(
         color,
     );
     ui.painter().text(
-        rect.right_center(),
-        Align2::RIGHT_CENTER,
+        rect.left_center() + vec2(FOOTER_DIR_LABEL_W, 0.),
+        Align2::LEFT_CENTER,
         fmt_percent(param.value()),
         FontId::monospace(FOOTER_FONT),
         TEXT,
@@ -643,14 +656,14 @@ pub fn footer(
                 title_r.on_hover_text(format!("Dir {dir}\n{DIR_TOOLTIP_TITLE}"));
             }
             let value_w = COORD_CHARS as f32 * char_w;
-            for (name, value) in [("X", x), ("Y", y), ("Z", z)] {
+            for (name, v) in [("X", x), ("Y", y), ("Z", z)] {
                 ui.add_space(FOOTER_GAP);
                 label(ui, FOOTER_AXIS_LABEL_W, name);
-                mono(ui, value_w, &fmt_coord(value));
+                value(ui, value_w, &fmt_coord(v));
             }
             ui.add_space(FOOTER_GAP);
             label(ui, FOOTER_YAW_LABEL_W, "Yaw");
-            mono(ui, YAW_CHARS as f32 * char_w, &fmt_yaw(yaw));
+            value(ui, YAW_CHARS as f32 * char_w, &fmt_yaw(yaw));
             if let (Some(i), true) = (source, with_dir) {
                 ui.add_space(FOOTER_GAP);
                 dir_cell(ui, setter, params, i, gesture, char_w);

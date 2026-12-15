@@ -122,6 +122,7 @@ pub(super) struct Slots<'a> {
     pub source_z: &'a [f32],
     pub listener_z: &'a [f32],
     pub binaural: &'a [bool],
+    pub selected: Option<Target>,
 }
 
 /// A way to draw and pick the 3D scene.
@@ -210,6 +211,7 @@ impl StageView {
             source_z: &source_z,
             listener_z: &listener_z,
             binaural: &binaural,
+            selected: self.selected,
         };
         let project_items = |proj: &Projection| S::items(proj, &slots);
         let proj = projection(params.camera(), rect);
