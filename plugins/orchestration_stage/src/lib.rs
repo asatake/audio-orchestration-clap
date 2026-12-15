@@ -5,6 +5,7 @@ mod marker;
 mod params;
 mod stage_geom;
 mod stage_view;
+mod toolbar;
 mod view3d;
 mod view3d_geom;
 

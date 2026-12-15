@@ -1,9 +1,8 @@
-use crate::marker::{BORDER, CANVAS_EDGE, LISTENER, SOURCE, TEXT, TEXT_MUTED, TOOLBAR_BG};
+use crate::marker::{CANVAS_EDGE, TOOLBAR_BG};
 use crate::params::{StageParams, ViewMode};
-use crate::stage_geom::Target;
-use crate::stage_geom::GRID_SPACINGS;
 use crate::stage_view::StageView;
-use egui::{vec2, Color32, RichText, Stroke, Ui};
+use crate::toolbar::{end_dir_gesture, footer, toolbar, DirGesture};
+use egui::{vec2, Ui};
 use nice_plug::prelude::*;
 use nice_plug_core::context::gui::GuiContext;
 use nice_plug_core::editor::dpi::LogicalSize;
@@ -11,7 +10,6 @@ use nice_plug_egui::{
     create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, Frame, NiceEguiApp,
     RepaintNotifier,
 };
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub const EDITOR_SIZE: (f32, f32) = (900.0, 600.0);
@@ -20,6 +18,7 @@ pub struct StageApp {
     params: Arc<StageParams>,
     gui: Option<GuiContext>,
     view: StageView,
+    dir_gesture: Option<DirGesture>,
 }
 
 pub fn create(params: Arc<StageParams>) -> Option<EguiEditor<StageApp>> {
@@ -31,6 +30,7 @@ pub fn create(params: Arc<StageParams>) -> Option<EguiEditor<StageApp>> {
             params,
             gui: None,
             view: StageView::default(),
+            dir_gesture: None,
         },
     )
 }
@@ -56,222 +56,6 @@ fn step_slots<'a>(
         setter.set_parameter(on, enable);
         setter.end_set_parameter(on);
     }
-}
-
-fn grid_label(spacing: f32) -> String {
-    format!("{spacing} m")
-}
-
-const KEY: Color32 = Color32::from_rgb(46, 54, 67);
-
-fn key(ui: &mut Ui, label: &str, width: f32, active: bool, enabled: bool) -> bool {
-    let color = if active { CANVAS_EDGE } else { TEXT };
-    let button = egui::Button::new(RichText::new(label).size(14.).color(color))
-        .min_size(vec2(width, 28.))
-        .corner_radius(5.)
-        .stroke(Stroke::new(1., if active { LISTENER } else { BORDER }))
-        .fill(if active { LISTENER } else { KEY });
-    let r = ui
-        .add_enabled(enabled, button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if r.hovered() {
-        ui.painter()
-            .rect_stroke(r.rect, 5., Stroke::new(1., TEXT), egui::StrokeKind::Inside);
-    }
-    r.clicked()
-}
-
-fn stepper(
-    ui: &mut Ui,
-    label: &str,
-    color: Color32,
-    count: usize,
-    min: usize,
-    max: usize,
-) -> Option<bool> {
-    ui.label(RichText::new(label).size(14.).color(color));
-    ui.add_space(3.);
-    let minus = key(ui, "−", 28., false, count > min);
-    ui.add_sized(
-        [23., 28.],
-        egui::Label::new(
-            RichText::new(format!("{count:02}"))
-                .monospace()
-                .size(14.)
-                .color(TEXT),
-        ),
-    );
-    let plus = key(ui, "+", 28., false, count < max);
-    (minus || plus).then_some(plus)
-}
-
-fn brand(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(30., 30.), egui::Sense::hover());
-    for (i, h) in [5., 9., 13., 8., 4.].into_iter().enumerate() {
-        let c = r.center() + vec2(i as f32 * 5. - 10., 0.);
-        ui.painter().line_segment(
-            [c - vec2(0., h), c + vec2(0., h)],
-            Stroke::new(3., if i < 2 { SOURCE } else { LISTENER }),
-        );
-    }
-    ui.add_space(4.);
-    ui.label(
-        RichText::new("Orchestration Stage")
-            .size(18.)
-            .strong()
-            .color(TEXT),
-    );
-}
-
-struct Actions {
-    source: Option<bool>,
-    listener: Option<bool>,
-    mode: ViewMode,
-}
-
-fn toolbar(ui: &mut Ui, params: &StageParams) -> Actions {
-    ui.spacing_mut().item_spacing = vec2(4., 0.);
-    ui.spacing_mut().interact_size.y = 28.;
-    ui.visuals_mut().widgets.inactive.weak_bg_fill = KEY;
-    ui.visuals_mut().widgets.inactive.fg_stroke.color = TEXT;
-    ui.visuals_mut().override_text_color = Some(TEXT);
-    brand(ui);
-    ui.add_space(24.);
-    let source = stepper(
-        ui,
-        "Sources",
-        SOURCE,
-        params.sources.iter().filter(|s| s.on.value()).count(),
-        0,
-        params.sources.len(),
-    );
-    ui.add_space(15.);
-    let listener = stepper(
-        ui,
-        "Listeners",
-        LISTENER,
-        params.listeners.iter().filter(|l| l.on.value()).count(),
-        1,
-        params.listeners.len(),
-    );
-    ui.add_space(24.);
-    let snap = params.snap_enabled();
-    if key(ui, "Snap", 55., snap, true) {
-        params.snap_on.store(!snap, Ordering::Relaxed);
-    }
-    let mut grid = params.grid_index().min(GRID_SPACINGS.len() - 1);
-    egui::ComboBox::from_id_salt("snap_grid")
-        .width(76.)
-        .selected_text(RichText::new(grid_label(GRID_SPACINGS[grid])).size(14.))
-        .show_ui(ui, |ui| {
-            for (i, &spacing) in GRID_SPACINGS.iter().enumerate() {
-                ui.selectable_value(&mut grid, i, grid_label(spacing));
-            }
-        });
-    params.snap_grid.store(grid as u8, Ordering::Relaxed);
-    let mut mode = params.view_mode();
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if key(ui, "3D", 48., mode == ViewMode::ThreeD, true) {
-            mode = ViewMode::ThreeD;
-        }
-        if key(ui, "Top", 48., mode == ViewMode::Top, true) {
-            mode = ViewMode::Top;
-        }
-    });
-    Actions {
-        source,
-        listener,
-        mode,
-    }
-}
-
-fn status(ui: &mut Ui, params: &StageParams, view: &mut StageView) {
-    let top = params.view_mode() == ViewMode::Top;
-
-    let info = match view.selected {
-        Some(Target::Source(i)) => {
-            let s = &params.sources[i];
-            Some((
-                SOURCE,
-                format!("Source {:02}", i + 1),
-                s.x.value(),
-                s.y.value(),
-                s.z.value(),
-                s.yaw.value(),
-            ))
-        }
-        Some(Target::Listener(i)) => {
-            let l = &params.listeners[i];
-            Some((
-                LISTENER,
-                format!("Listener {:02}", i + 1),
-                l.x.value(),
-                l.y.value(),
-                l.z.value(),
-                l.yaw.value(),
-            ))
-        }
-        None => None,
-    };
-    if let Some((color, title, x, y, z, yaw)) = info {
-        ui.label(RichText::new(title).color(color).size(15.));
-        for (name, value) in [("X", x), ("Y", y), ("Z", z), ("Yaw", yaw)] {
-            ui.add_space(11.);
-            ui.label(RichText::new(name).color(TEXT_MUTED).size(13.));
-            let text = if name == "Yaw" {
-                format!("{value:.1}°")
-            } else {
-                format!("{value:.2} m")
-            };
-            ui.label(RichText::new(text).monospace().color(TEXT).size(13.));
-        }
-    } else {
-        let hint = if top {
-            "Drag to move     /     Right-drag for height     /     Scroll to zoom     /     Drag background to pan"
-        } else {
-            "Drag to orbit     /     Scroll to zoom     /     Right-drag for height"
-        };
-        ui.label(RichText::new(hint).size(13.).color(TEXT_MUTED));
-    }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if key(ui, "Reset view", 88., false, true) {
-            if top {
-                view.viewport = Default::default()
-            } else {
-                params.set_camera(Default::default())
-            }
-        }
-        let plus = key(ui, "+", 28., false, true);
-        let zoom = if top {
-            view.viewport.zoom
-        } else {
-            crate::camera::Camera::default().distance / params.camera().distance
-        };
-        ui.label(
-            RichText::new(format!("{:3.0}%", zoom * 100.))
-                .monospace()
-                .size(13.)
-                .color(TEXT),
-        );
-        let minus = key(ui, "−", 28., false, true);
-        if !top {
-            ui.add_space(10.);
-            if key(ui, "Solid", 52., view.show_solids, true) {
-                view.show_solids = true;
-            }
-            if key(ui, "Field", 52., !view.show_solids, true) {
-                view.show_solids = false;
-            }
-        }
-        if plus || minus {
-            let factor = if plus { 1.25 } else { 0.8 };
-            if top {
-                view.viewport.scale(factor, egui::Vec2::ZERO)
-            } else {
-                params.set_camera(params.camera().zoomed(0., factor))
-            }
-        }
-    });
 }
 
 fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
@@ -315,8 +99,12 @@ impl NiceEguiApp for StageApp {
         };
         let setter = gui.param_setter();
 
-        let (mut header, mut stage, mut footer) = layout(ui);
+        let (mut header, mut stage, mut footer_ui) = layout(ui);
         let actions = toolbar(&mut header, &self.params);
+        debug_assert!(
+            actions.spans.0 <= actions.spans.1,
+            "toolbar sections overlap"
+        );
         if let Some(enable) = actions.source {
             if enable {
                 self.view.add_source(&setter, &self.params)
@@ -340,12 +128,20 @@ impl NiceEguiApp for StageApp {
             ViewMode::Top => self.view.show(&mut stage, &setter, &self.params),
             ViewMode::ThreeD => self.view.show_3d(&mut stage, &setter, &self.params),
         }
-        status(&mut footer, &self.params, &mut self.view);
+        footer(
+            &mut footer_ui,
+            &setter,
+            &self.params,
+            &mut self.view,
+            &mut self.dir_gesture,
+        );
     }
 
     fn editor_closed(&mut self) {
         if let Some(gui) = &self.gui {
-            self.view.cancel_drag(&gui.param_setter(), &self.params);
+            let setter = gui.param_setter();
+            self.view.cancel_drag(&setter, &self.params);
+            end_dir_gesture(&setter, &self.params, &mut self.dir_gesture);
         }
         self.gui = None;
     }
