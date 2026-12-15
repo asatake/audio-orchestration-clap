@@ -1,12 +1,12 @@
 //! The solids of the stage: the horn of a source (a flared tube built from elliptical cross
 //! sections) and the Listener (a torus with a prism marking where it faces), plus the
-//! painter's-algorithm rendering of them through either view. No GUI dependency. Both views draw
-//! the same mesh so that the shading of an object agrees between them.
+//! painter's-algorithm rendering of them through a `View`. No GUI dependency.
 
 use crate::camera::{Projection, V3};
+use crate::stage_geom::{Pt, Shape, HORN_CONE_SHARE, HORN_THROAT_RATIO};
+#[cfg(test)]
 use crate::stage_geom::{
-    Pt, Shape, Transform, HORN_CONE_SHARE, HORN_THROAT_RATIO, LISTENER_MARK_BASE,
-    LISTENER_MARK_HALF_BASE, LISTENER_MARK_TIP, LISTENER_RING_RADIUS,
+    Transform, LISTENER_MARK_BASE, LISTENER_MARK_HALF_BASE, LISTENER_MARK_TIP, LISTENER_RING_RADIUS,
 };
 use std::f32::consts::TAU;
 
@@ -196,14 +196,17 @@ pub const LISTENER_DIMS_3D: ListenerDims = ListenerDims {
     thickness: 0.1,
 };
 
-/// Tube radius and prism thickness of the top view's fixed pixel sizes.
+/// Tube radius and prism thickness of the orthographic test view's fixed pixel sizes.
+#[cfg(test)]
 const TOP_TUBE_PX: f32 = 2.5;
+#[cfg(test)]
 const TOP_THICKNESS_PX: f32 = 2.0;
 
 impl ListenerDims {
-    /// The top view's fixed pixel sizes converted to world units. The prism's base sits
+    /// Fixed pixel sizes of the orthographic test view converted to world units. The prism's base sits
     /// `LISTENER_MARK_BASE` and its tip `LISTENER_MARK_TIP` pixels outside the ring's centre
     /// line, where the labels and the rotate handle expect them.
+    #[cfg(test)]
     pub fn top_view(metres_per_px: f32) -> Self {
         let px = |v: f32| v * metres_per_px;
         Self {
@@ -328,9 +331,12 @@ impl View for Perspective<'_> {
     }
 }
 
-/// The top view: orthographic, looking straight down.
+/// Orthographic view straight down, used to check that `render` does not depend on the
+/// projection.
+#[cfg(test)]
 pub struct Top(pub Transform);
 
+#[cfg(test)]
 impl View for Top {
     fn clip_project(&self, points: &[V3]) -> Vec<Pt> {
         points

@@ -1,6 +1,9 @@
+use crate::marker::{CANVAS_EDGE, TOOLBAR_BG};
+use crate::meter::{GlowSmoother, SourceMeters};
 use crate::params::{StageParams, ViewMode};
-use crate::stage_geom::GRID_SPACINGS;
 use crate::stage_view::StageView;
+use crate::toolbar::{end_dir_gesture, footer, toolbar, DirGesture};
+use egui::{vec2, Ui};
 use nice_plug::prelude::*;
 use nice_plug_core::context::gui::GuiContext;
 use nice_plug_core::editor::dpi::LogicalSize;
@@ -8,26 +11,46 @@ use nice_plug_egui::{
     create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, Frame, NiceEguiApp,
     RepaintNotifier,
 };
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const EDITOR_SIZE: (f32, f32) = (900.0, 600.0);
 
 pub struct StageApp {
     params: Arc<StageParams>,
     gui: Option<GuiContext>,
-    view: StageView,
+    pub(crate) view: StageView,
+    dir_gesture: Option<DirGesture>,
+    meters: Arc<SourceMeters>,
+    repaint: RepaintNotifier,
+    glow: GlowSmoother,
+    last_frame: Option<Instant>,
 }
 
-pub fn create(params: Arc<StageParams>) -> Option<EguiEditor<StageApp>> {
+/// About 30 fps: enough for a 15 ms attack to read as a flash without keeping the editor busy.
+/// It is also how quickly host parameter changes reach the editor.
+const METER_REPAINT: Duration = Duration::from_millis(33);
+
+pub fn create(
+    params: Arc<StageParams>,
+    meters: Arc<SourceMeters>,
+    repaint: RepaintNotifier,
+) -> Option<EguiEditor<StageApp>> {
     create_egui_editor(
         EguiEditorState::from_size(LogicalSize::new(EDITOR_SIZE.0, EDITOR_SIZE.1), 1.0),
-        RepaintNotifier::new(),
-        EguiNiceSettings::new().with_tile("Orchestration Stage"),
+        repaint.clone(),
+        EguiNiceSettings::new()
+            .with_tile("Orchestration Stage")
+            .with_repaint_poll_interval(METER_REPAINT),
         StageApp {
             params,
             gui: None,
             view: StageView::default(),
+            dir_gesture: None,
+            meters,
+            repaint,
+            glow: GlowSmoother::default(),
+            last_frame: None,
         },
     )
 }
@@ -55,23 +78,45 @@ fn step_slots<'a>(
     }
 }
 
-fn grid_label(spacing: f32) -> String {
-    format!("{spacing} m")
+/// Seconds since the previous frame. egui's `stable_dt` assumes a fixed 1/60 s whenever the last
+/// frame did not request an immediate repaint, which is always the case with timed repaints.
+fn frame_dt(last: Option<Instant>, now: Instant) -> f32 {
+    last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32())
 }
 
-/// `-` / `+` button pair labelled with what it adds or removes.
-fn stepper(ui: &mut egui::Ui, label: &str) -> Option<bool> {
-    let mut step = None;
-    ui.label(label);
-    if ui.button("-").clicked() {
-        step = Some(false);
-    }
-    if ui.button("+").clicked() {
-        step = Some(true);
-    }
-    step
+const HEADER_H: f32 = 56.;
+const FOOTER_H: f32 = 44.;
+
+/// The stage canvas inside the editor area `r`, between header and footer.
+fn canvas_rect(r: egui::Rect) -> egui::Rect {
+    let mut canvas = r;
+    canvas.min.y += HEADER_H;
+    canvas.max.y -= FOOTER_H;
+    canvas
 }
 
+fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
+    let r = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(r, 0., TOOLBAR_BG);
+    let canvas = canvas_rect(r);
+    ui.painter().rect_filled(canvas, 0., CANVAS_EDGE);
+    let row = |ui: &mut Ui, y: f32, h: f32| {
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(r.left() + 16., y), vec2(r.width() - 32., h));
+        ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        )
+    };
+    let header = row(ui, r.top(), HEADER_H);
+    let footer = row(ui, canvas.bottom(), FOOTER_H);
+    let mut stage = ui.new_child(egui::UiBuilder::new().max_rect(canvas));
+    stage.set_clip_rect(ui.clip_rect().intersect(canvas));
+    stage.visuals_mut().panel_fill = CANVAS_EDGE;
+    ui.advance_cursor_after_rect(r);
+    (header, stage, footer)
+}
 impl NiceEguiApp for StageApp {
     fn build(
         &mut self,
@@ -79,6 +124,10 @@ impl NiceEguiApp for StageApp {
         nice_gui_ctx: GuiContext,
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        // Peaks recorded while no editor was open must not light the first frame.
+        self.meters.clear();
+        self.glow.reset();
+        self.last_frame = None;
         self.gui = Some(nice_gui_ctx);
         Ok(())
     }
@@ -89,56 +138,124 @@ impl NiceEguiApp for StageApp {
         };
         let setter = gui.param_setter();
 
-        ui.horizontal(|ui| {
-            ui.heading("Orchestration Stage");
-            ui.add_space(24.0);
-            let mut snap_on = self.params.snap_enabled();
-            if ui.toggle_value(&mut snap_on, "Snap").changed() {
-                self.params.snap_on.store(snap_on, Ordering::Relaxed);
-            }
-            let mut grid = self.params.grid_index().min(GRID_SPACINGS.len() - 1);
-            egui::ComboBox::from_id_salt("snap_grid")
-                .selected_text(grid_label(GRID_SPACINGS[grid]))
-                .show_ui(ui, |ui| {
-                    for (i, &spacing) in GRID_SPACINGS.iter().enumerate() {
-                        ui.selectable_value(&mut grid, i, grid_label(spacing));
-                    }
-                });
-            self.params.snap_grid.store(grid as u8, Ordering::Relaxed);
-            ui.add_space(24.0);
-            if let Some(enable) = stepper(ui, "Sources") {
-                if enable {
-                    self.view.add_source(&setter, &self.params);
-                } else {
-                    self.view.remove_source(&setter, &self.params);
-                }
-            }
-            ui.add_space(24.0);
-            if let Some(enable) = stepper(ui, "Listeners") {
-                let slots = self.params.listeners.iter().map(|l| &l.on);
-                step_slots(&setter, slots, enable, 1);
-            }
-            ui.add_space(24.0);
-            let mode = self.params.view_mode();
-            let mut chosen = mode;
-            ui.selectable_value(&mut chosen, ViewMode::Top, "Top");
-            ui.selectable_value(&mut chosen, ViewMode::ThreeD, "3D");
-            if chosen != mode {
-                self.view.cancel_drag(&setter, &self.params);
-                self.params.set_view_mode(chosen);
-            }
-        });
-        ui.separator();
-        match self.params.view_mode() {
-            ViewMode::Top => self.view.show(ui, &setter, &self.params),
-            ViewMode::ThreeD => self.view.show_3d(ui, &setter, &self.params),
+        let now = Instant::now();
+        let dt = frame_dt(self.last_frame, now);
+        self.last_frame = Some(now);
+        let peaks = std::array::from_fn(|i| self.meters.take(i));
+        let enabled = std::array::from_fn(|i| self.params.sources[i].on.value());
+        self.glow.step(dt, &peaks, &enabled);
+        self.view.glow = *self.glow.levels();
+        // The audio thread only wakes the editor while there is signal; the fade-out after it
+        // stops needs frames too.
+        if self.glow.levels().iter().any(|&l| l > 0.0) {
+            self.repaint.request_repaint();
         }
+        self.draw(ui, &setter);
     }
 
     fn editor_closed(&mut self) {
         if let Some(gui) = &self.gui {
-            self.view.cancel_drag(&gui.param_setter(), &self.params);
+            let setter = gui.param_setter();
+            self.view.cancel_drag(&setter, &self.params);
+            end_dir_gesture(&setter, &self.params, &mut self.dir_gesture);
         }
         self.gui = None;
+    }
+}
+
+impl StageApp {
+    #[cfg(test)]
+    pub(crate) fn test_canvas() -> egui::Rect {
+        canvas_rect(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(EDITOR_SIZE.0, EDITOR_SIZE.1),
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_preview(params: Arc<StageParams>) -> Self {
+        Self {
+            params,
+            gui: None,
+            view: StageView::default(),
+            dir_gesture: None,
+            meters: Arc::new(SourceMeters::default()),
+            repaint: RepaintNotifier::new(),
+            glow: GlowSmoother::default(),
+            last_frame: None,
+        }
+    }
+
+    pub(crate) fn draw(&mut self, ui: &mut Ui, setter: &ParamSetter) {
+        let (mut header, mut stage, mut footer_ui) = layout(ui);
+        let actions = toolbar(&mut header, &self.params);
+        debug_assert!(
+            actions.spans.0 <= actions.spans.1,
+            "toolbar sections overlap"
+        );
+        if let Some(enable) = actions.source {
+            if enable {
+                self.view.add_source(setter, &self.params)
+            } else {
+                self.view.remove_source(setter, &self.params)
+            }
+        }
+        if let Some(enable) = actions.listener {
+            step_slots(
+                setter,
+                self.params.listeners.iter().map(|l| &l.on),
+                enable,
+                1,
+            );
+        }
+        if actions.mode != self.params.view_mode() {
+            self.view.cancel_drag(setter, &self.params);
+            self.params.set_view_mode(actions.mode);
+        }
+        match actions.mode {
+            ViewMode::Top => self.view.show(&mut stage, setter, &self.params),
+            ViewMode::ThreeD => self.view.show_3d(&mut stage, setter, &self.params),
+        }
+        footer(
+            &mut footer_ui,
+            setter,
+            &self.params,
+            &mut self.view,
+            &mut self.dir_gesture,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_frame_has_no_elapsed_time() {
+        assert_eq!(frame_dt(None, Instant::now()), 0.0);
+    }
+
+    #[test]
+    fn dt_is_the_real_time_between_frames() {
+        let t0 = Instant::now();
+        let dt = frame_dt(Some(t0), t0 + Duration::from_millis(33));
+        assert!((dt - 0.033).abs() < 1e-4, "{dt}");
+    }
+
+    #[test]
+    fn clock_going_backwards_gives_zero() {
+        let t0 = Instant::now();
+        assert_eq!(frame_dt(Some(t0 + Duration::from_secs(1)), t0), 0.0);
+    }
+
+    #[test]
+    fn a_long_stall_is_clamped_by_the_smoother() {
+        let t0 = Instant::now();
+        let stall = frame_dt(Some(t0), t0 + Duration::from_secs(10));
+        let (peaks, on) = ([1.0; 32], [true; 32]);
+        let (mut a, mut b) = (GlowSmoother::default(), GlowSmoother::default());
+        a.step(stall, &peaks, &on);
+        b.step(0.1, &peaks, &on);
+        assert_eq!(a.levels(), b.levels());
     }
 }

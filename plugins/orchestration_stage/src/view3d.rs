@@ -1,27 +1,29 @@
 //! 3D view: turns pointer input into camera and parameter gestures and paints the projected
 //! scene. Projection and picking live in `camera` and `view3d_geom`.
 
+mod field;
 use crate::camera::{Camera, Projection};
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, SOURCE_X_RANGE, SOURCE_Y_RANGE,
 };
-use crate::stage_geom::{self as geom, Pt, Target};
+use crate::stage_geom::{self as geom, ListenerGeom, Pt, Shape, Target};
 use crate::stage_view::{
     apply_height, height_param, paint_badge, paint_height_label, paint_horn, paint_letter,
     paint_listener_name, paint_listener_solid, paint_number_badge, pos, pt, scene_slots, set, Drag,
     Snap, StageView, YAW_STEP_DEG,
 };
-use crate::view3d_geom::{self as scene, Hit3d, Item};
+use crate::view3d_geom::{self as scene, Hit3d, Item, Pick};
 use egui::{epaint::PathStroke, Color32, CursorIcon, PointerButton, Pos2, Sense};
 use egui::{Rect, Stroke, Ui};
 use nice_plug::prelude::*;
+use stage_core::NUM_SOURCES;
 
 /// Extent of the grid on the z = 0 plane (m), matching the parameter ranges.
 const GRID_EXTENT: f32 = 16.0;
 const ZOOM_EPSILON: f32 = 1e-4;
 /// Label glyph height in world metres, bounded by `LABEL_FONT_RANGE` pixels.
 const LABEL_METRES: f32 = 0.6;
-const LABEL_FONT_RANGE: (f32, f32) = (9.0, 14.0);
+const LABEL_FONT_RANGE: (f32, f32) = (13.0, 14.0);
 
 fn xy_ranges(target: Target) -> ((f32, f32), (f32, f32)) {
     match target {
@@ -48,7 +50,7 @@ fn press_drag(
     hit: Option<Hit3d>,
     origin: Pt,
     proj: &Projection,
-    items: &[Item],
+    items: &[impl Pick],
     params: &StageParams,
     button: PointerButton,
 ) -> Option<Drag> {
@@ -59,21 +61,21 @@ fn press_drag(
             press: origin,
         });
     };
-    let item = items.iter().find(|i| i.target == target)?;
+    let item = items.iter().find(|i| i.target() == target)?;
     if button == PointerButton::Secondary {
         return Some(Drag::Height {
             target,
             z0: height_param(params, target).value(),
             press_y: origin.1,
-            metres_per_px: proj.metres_per_pixel(item.depth),
+            metres_per_px: proj.metres_per_pixel(item.depth()),
         });
     }
     let [x, y] = xy_params(params, target);
-    let (hx, hy) = proj.ray_plane_z(origin, item.z)?;
+    let (hx, hy) = proj.ray_plane_z(origin, item.z())?;
     Some(Drag::Plane {
         target,
         grab: (hx - x.value(), hy - y.value()),
-        z: item.z,
+        z: item.z(),
     })
 }
 
@@ -113,8 +115,66 @@ fn toggle_binaural(setter: &ParamSetter, params: &StageParams, k: usize) {
     setter.end_set_parameter(b);
 }
 
+/// The per-frame snapshot of the scene, indexed by slot.
+pub(super) struct Slots<'a> {
+    pub shapes: &'a [Option<Shape>],
+    pub listeners: &'a [Option<ListenerGeom>],
+    pub source_z: &'a [f32],
+    pub listener_z: &'a [f32],
+    pub binaural: &'a [bool],
+    pub selected: Option<Target>,
+}
+
+/// A way to draw and pick the 3D scene.
+trait Scene {
+    type Item: Pick;
+    fn items(proj: &Projection, slots: &Slots) -> Vec<Self::Item>;
+    fn paint(
+        painter: &egui::Painter,
+        proj: &Projection,
+        items: &[Self::Item],
+        params: &StageParams,
+        state: &SceneState,
+    );
+}
+
+/// Horns and rings with their shading.
+struct Solid;
+
+impl Scene for Solid {
+    type Item = Item;
+
+    fn items(proj: &Projection, slots: &Slots) -> Vec<Item> {
+        scene::scene_items(
+            proj,
+            slots.shapes,
+            slots.listeners,
+            slots.source_z,
+            slots.listener_z,
+        )
+    }
+
+    fn paint(
+        painter: &egui::Painter,
+        proj: &Projection,
+        items: &[Item],
+        params: &StageParams,
+        state: &SceneState,
+    ) {
+        paint_scene(painter, proj, items, params, state);
+    }
+}
+
 impl StageView {
     pub fn show_3d(&mut self, ui: &mut Ui, setter: &ParamSetter, params: &StageParams) {
+        if self.show_solids {
+            self.show_scene::<Solid>(ui, setter, params);
+        } else {
+            self.show_scene::<field::Field>(ui, setter, params);
+        }
+    }
+
+    fn show_scene<S: Scene>(&mut self, ui: &mut Ui, setter: &ParamSetter, params: &StageParams) {
         let size = ui.available_size();
         let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = response.rect;
@@ -140,8 +200,22 @@ impl StageView {
             }
         }
 
+        let binaural: Vec<bool> = params
+            .listeners
+            .iter()
+            .map(|l| l.binaural.value())
+            .collect();
+        let slots = Slots {
+            shapes: &shapes,
+            listeners: &listeners,
+            source_z: &source_z,
+            listener_z: &listener_z,
+            binaural: &binaural,
+            selected: self.selected,
+        };
+        let project_items = |proj: &Projection| S::items(proj, &slots);
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
+        let items = project_items(&proj);
 
         let started_by = [PointerButton::Primary, PointerButton::Secondary]
             .into_iter()
@@ -194,7 +268,7 @@ impl StageView {
 
         // Orbit, zoom and reset moved the camera: paint and hover-test the new frame.
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
+        let items = project_items(&proj);
 
         let hover = response
             .hover_pos()
@@ -216,7 +290,7 @@ impl StageView {
             Some(Drag::Height { target, .. }) => Some(target),
             _ => None,
         };
-        paint_scene(
+        S::paint(
             &painter,
             &proj,
             &items,
@@ -226,6 +300,7 @@ impl StageView {
                 height_target,
                 hovered: hover.map(Hit3d::target),
                 background: ui.visuals().panel_fill,
+                glow: self.glow,
             },
         );
     }
@@ -239,6 +314,8 @@ struct SceneState {
     hovered: Option<Target>,
     /// Canvas colour, used to hide the grid behind rings and number badges.
     background: Color32,
+    /// Smoothed glow level of each source marker; the solid view does not show it.
+    glow: [f32; NUM_SOURCES],
 }
 
 fn paint_scene(
@@ -253,6 +330,7 @@ fn paint_scene(
         height_target,
         hovered,
         background,
+        glow: _,
     } = *state;
     paint_grid(painter, proj, params);
 
@@ -320,14 +398,17 @@ fn paint_source(
         selected,
         item.z < 0.0,
     );
-    if let Some((l, r)) = item.letters_at {
-        paint_letter(painter, pos(l), "L");
-        paint_letter(painter, pos(r), "R");
+    if selected {
+        if let Some((l, r)) = item.letters_at {
+            paint_letter(painter, pos(l), "L");
+            paint_letter(painter, pos(r), "R");
+        }
     }
     let body_bottom = item.body.iter().map(|p| p.1).fold(f32::MIN, f32::max);
     match item.number_at {
-        Some(at) => {
-            let badge = paint_number_badge(painter, pos(at), index + 1, font, background, selected);
+        Some(anchor) => {
+            let badge =
+                paint_number_badge(painter, pos(anchor), index + 1, font, background, selected);
             body_bottom.max(badge.bottom())
         }
         None => body_bottom,
@@ -367,20 +448,26 @@ fn paint_listener(
 }
 
 fn paint_grid(painter: &egui::Painter, proj: &Projection, params: &StageParams) {
-    let alpha = if params.snap_enabled() { 28 } else { 12 };
-    let line = Stroke::new(1.0, Color32::from_white_alpha(alpha));
-    let axis_x = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd0, 0x58, 0x58, 120));
-    let axis_y = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x58, 0xb8, 0x68, 120));
-    let spacing = geom::visible_spacing(params.grid_spacing(), proj.pixels_per_metre_at_origin());
-    let lines = geom::grid_lines(-GRID_EXTENT, GRID_EXTENT, spacing);
-    for &v in &lines {
-        // Lines of constant x run along y, so x = 0 is the y axis.
-        let along_y = [[v, -GRID_EXTENT, 0.0], [v, GRID_EXTENT, 0.0]];
-        let along_x = [[-GRID_EXTENT, v, 0.0], [GRID_EXTENT, v, 0.0]];
-        for (ends, axis) in [(along_y, axis_y), (along_x, axis_x)] {
-            if let Some((a, b)) = proj.clip_segment(ends[0], ends[1]) {
-                let stroke = if v == 0.0 { axis } else { line };
-                painter.line_segment([pos(a), pos(b)], stroke);
+    let e = GRID_EXTENT;
+    let floor = proj.clip_polygon(&[[-e, -e, 0.], [e, -e, 0.], [e, e, 0.], [-e, e, 0.]]);
+    if floor.len() >= 3 {
+        painter.add(egui::Shape::convex_polygon(
+            screen_points(&floor),
+            Color32::from_rgb(24, 33, 46),
+            PathStroke::NONE,
+        ));
+    }
+    let spacing = geom::visible_spacing(
+        params.grid_spacing(),
+        proj.pixels_per_metre_at_origin() * 0.25,
+    );
+    for v in geom::grid_lines(-e, e, spacing) {
+        for (a, b) in [([v, -e, 0.], [v, e, 0.]), ([-e, v, 0.], [e, v, 0.])] {
+            if let Some((a, b)) = proj.clip_segment(a, b) {
+                painter.line_segment(
+                    [pos(a), pos(b)],
+                    crate::stage_view::grid_stroke(v, params.snap_enabled()),
+                );
             }
         }
     }

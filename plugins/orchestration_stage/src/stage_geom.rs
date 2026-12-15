@@ -9,29 +9,43 @@ pub type Range = (f32, f32);
 /// so that an object placed at the limit is still fully visible.
 pub const VIEW: Range = (-17.0, 17.0);
 
-/// Pixel radius of a resize handle's hit area.
-pub const HANDLE_RADIUS: f32 = 6.0;
-/// Pixels between a source's mouth centre and its rotate handle, in front of the mouth. It is the
-/// usual handle gap plus a little more so that the handle clears the lip line.
-pub const SOURCE_ROTATE_DISTANCE: f32 = 20.0;
-/// Pixels between a Listener's facing mark and its rotate handle.
-pub const ROTATE_HANDLE_GAP: f32 = 16.0;
-/// Shadow displacement in world metres per metre of height.
-pub const SHADOW_PER_METRE: f32 = 0.3;
-/// Pixel radius of the Listener ring (fixed size, not scaled with the view).
+/// Pixel radius of a source or Listener marker in the top view.
+pub const MARKER_RADIUS: f32 = 17.0;
+/// Half the side of a drawn resize handle, and the pixel radius of its hit area.
+pub const HANDLE_HALF: f32 = 4.5;
+pub const HANDLE_HIT_RADIUS: f32 = 7.0;
+/// Closest a handle sits to its marker's centre: clear of the selection ring around the marker
+/// and of the handle's own size.
+pub const MIN_HANDLE_DISTANCE: f32 = MARKER_RADIUS + SELECTION_RING_GAP + HANDLE_HALF + 4.0;
+/// Pixels between a marker's centre and its rotate handle, in front of it.
+pub const ROTATE_DISTANCE: f32 = MIN_HANDLE_DISTANCE + 10.0;
+const SELECTION_RING_GAP: f32 = 5.0;
+/// Pixels kept between a Listener rotate handle's hit area and its own badge.
+const ROTATE_BADGE_GAP: f32 = 2.0;
+/// Half size of a Listener's mode badge and the pixels from the marker's edge to its centre.
+const BADGE_HALF: Pt = (34.0, 11.0);
+const BADGE_DROP: f32 = 18.0;
+/// Half width of the compact badge that shows only `L2` when full badges would overlap.
+const COMPACT_BADGE_HALF_W: f32 = 15.0;
+/// Pixels between a nudged badge and the one it avoids.
+const BADGE_NUDGE_GAP: f32 = 2.0;
+const MAX_BADGE_NUDGES: usize = 3;
+/// Pixel radius of the Listener ring in `horn_mesh::ListenerDims::top_view`.
+#[cfg(test)]
 pub const LISTENER_RING_RADIUS: f32 = 13.0;
-/// The Listener body counts as hit this many pixels beyond the ring.
-const LISTENER_HIT_PAD: f32 = 3.0;
+#[cfg(test)]
 pub const LISTENER_MARK_HALF_BASE: f32 = 6.0;
 /// Distances from the ring's edge to the base and to the tip of the facing mark.
+#[cfg(test)]
 pub const LISTENER_MARK_BASE: f32 = 3.0;
+#[cfg(test)]
 pub const LISTENER_MARK_TIP: f32 = 12.0;
-/// Gap between the lowest point of ring and facing mark and the top of the Listener name.
+/// Gap between the lowest point of the Listener solid and the top of its name.
 const LISTENER_NAME_GAP: f32 = 5.0;
-/// Height of the 11 px Listener name; the badge sits below it.
-pub const LISTENER_NAME_HEIGHT: f32 = 13.0;
+/// Height of the 13 px Listener name; the badge sits below it.
+pub const LISTENER_NAME_HEIGHT: f32 = 16.0;
 /// Font size of the Listener name; `LISTENER_NAME_HEIGHT` is the line height reserved for it.
-pub const LISTENER_NAME_FONT: f32 = 11.0;
+pub const LISTENER_NAME_FONT: f32 = 13.0;
 pub const LISTENER_BADGE_SIZE: Pt = (34.0, 20.0);
 const LISTENER_BADGE_GAP: f32 = 4.0;
 /// Share of the horn depth taken by the flaring cone; the rest is the straight throat.
@@ -168,11 +182,6 @@ pub fn screen_axes(yaw_deg: f32) -> (Pt, Pt) {
     ((c, s), (s, -c))
 }
 
-/// Screen-space unit vector of a Listener's forward direction.
-fn listener_forward(yaw_deg: f32) -> Pt {
-    screen_axes(yaw_deg).1
-}
-
 fn offset(p: Pt, dir: Pt, dist: f32) -> Pt {
     (p.0 + dir.0 * dist, p.1 + dir.1 * dist)
 }
@@ -185,7 +194,7 @@ fn local_to_world(shape: &Shape, a: f32, b: f32) -> Pt {
 }
 
 /// The horn of a source seen from above, in world coordinates. The convex `hull` encloses
-/// everything and serves hit testing and shadows; the `outline` follows the flare.
+/// everything and serves shadows and framing; the `outline` follows the flare.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Horn {
     /// `[L, R, throat right, throat left]`.
@@ -227,43 +236,173 @@ pub fn throat_end(shape: &Shape) -> Pt {
     local_to_world(shape, 0.0, shape.d)
 }
 
-pub fn handle_pos(tf: &Transform, shape: &Shape, handle: Handle) -> Pt {
-    let world = match handle {
+/// Where a resize handle is drawn and grabbed (`pos`) and the point of the object it stands for
+/// (`anchor`). They differ when the anchor lies too close to the marker for a handle to be
+/// usable: the handle is then pushed out along its axis and a leader line joins the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandleSpot {
+    pub pos: Pt,
+    pub anchor: Pt,
+    pub pushed: bool,
+}
+
+/// Everything shown for a selected source, in screen pixels: its centre, the three resize
+/// handles in `Handle::ALL` order, and the rotate handle in front of the mouth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceHandles {
+    pub centre: Pt,
+    pub resize: [HandleSpot; 3],
+    pub rotate: Pt,
+}
+
+/// Screen-space unit vector from the centre towards a handle's true point.
+fn handle_axis(yaw_deg: f32, handle: Handle) -> Pt {
+    let (width, back) = screen_axes(yaw_deg);
+    match handle {
+        Handle::Left => (-width.0, -width.1),
+        Handle::Right => width,
+        Handle::Back => back,
+    }
+}
+
+pub fn handle_spot(tf: &Transform, shape: &Shape, handle: Handle) -> HandleSpot {
+    let anchor = tf.to_screen(match handle {
         Handle::Left => mouth_end(shape, -1.0),
         Handle::Right => mouth_end(shape, 1.0),
         Handle::Back => throat_end(shape),
-    };
-    tf.to_screen(world)
+    });
+    let centre = tf.to_screen((shape.x, shape.y));
+    let reach = (anchor.0 - centre.0).hypot(anchor.1 - centre.1);
+    if reach >= MIN_HANDLE_DISTANCE {
+        return HandleSpot {
+            pos: anchor,
+            anchor,
+            pushed: false,
+        };
+    }
+    HandleSpot {
+        pos: offset(
+            centre,
+            handle_axis(shape.yaw_deg, handle),
+            MIN_HANDLE_DISTANCE,
+        ),
+        anchor,
+        pushed: true,
+    }
+}
+
+pub fn handle_pos(tf: &Transform, shape: &Shape, handle: Handle) -> Pt {
+    handle_spot(tf, shape, handle).pos
 }
 
 /// Screen position of a source's rotate handle: in front of the mouth, on the horn's axis.
 pub fn rotate_handle_pos(tf: &Transform, shape: &Shape) -> Pt {
     let c = tf.to_screen((shape.x, shape.y));
-    offset(c, screen_axes(shape.yaw_deg).1, -SOURCE_ROTATE_DISTANCE)
+    offset(c, screen_axes(shape.yaw_deg).1, -ROTATE_DISTANCE)
 }
 
-/// Screen position of a Listener's rotate handle, beyond the tip of its facing mark.
+pub fn source_handles(tf: &Transform, shape: &Shape) -> SourceHandles {
+    SourceHandles {
+        centre: tf.to_screen((shape.x, shape.y)),
+        resize: Handle::ALL.map(|h| handle_spot(tf, shape, h)),
+        rotate: rotate_handle_pos(tf, shape),
+    }
+}
+
+/// Screen position of a Listener's rotate handle, in front of the marker. A selected Listener
+/// always has its full badge below it, so facing down would put the handle on the badge and take
+/// its clicks; the handle moves out past the badge's reach along the facing direction. The reach
+/// varies continuously with yaw, so the handle slides rather than jumps while rotating.
 pub fn listener_rotate_handle_pos(centre: Pt, yaw_deg: f32) -> Pt {
-    offset(
-        centre,
-        listener_forward(yaw_deg),
-        LISTENER_RING_RADIUS + LISTENER_MARK_TIP + ROTATE_HANDLE_GAP,
+    let dir = screen_axes(yaw_deg).1;
+    let (min, max) = marker_badge(centre, MARKER_RADIUS);
+    let pad = HANDLE_HIT_RADIUS + ROTATE_BADGE_GAP;
+    let reach = [
+        (min.0 - pad, min.1 - pad),
+        (max.0 + pad, min.1 - pad),
+        (min.0 - pad, max.1 + pad),
+        (max.0 + pad, max.1 + pad),
+    ]
+    .iter()
+    .map(|q| (q.0 - centre.0) * dir.0 + (q.1 - centre.1) * dir.1)
+    .fold(f32::MIN, f32::max);
+    offset(centre, dir, ROTATE_DISTANCE.max(reach))
+}
+
+/// Mode badge `(min, max)` below a marker of `radius` pixels at `centre`. Never rotated; the top
+/// and field views share it so that painting and hit testing agree.
+pub fn marker_badge(centre: Pt, radius: f32) -> (Pt, Pt) {
+    let middle = (centre.0, centre.1 + radius + BADGE_DROP);
+    (
+        (middle.0 - BADGE_HALF.0, middle.1 - BADGE_HALF.1),
+        (middle.0 + BADGE_HALF.0, middle.1 + BADGE_HALF.1),
     )
 }
 
-/// Screen triangle marking a Listener's facing, just outside the ring and pointing outwards.
-pub fn listener_mark_points(centre: Pt, yaw_deg: f32) -> [Pt; 3] {
-    let f = listener_forward(yaw_deg);
-    let side = (-f.1, f.0);
-    let base = offset(centre, f, LISTENER_RING_RADIUS + LISTENER_MARK_BASE);
-    [
-        offset(base, side, -LISTENER_MARK_HALF_BASE),
-        offset(base, side, LISTENER_MARK_HALF_BASE),
-        offset(centre, f, LISTENER_RING_RADIUS + LISTENER_MARK_TIP),
-    ]
+/// A Listener's mode badge as laid out for the frame: its rect, and whether it dropped the mode
+/// text to make room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BadgeSlot {
+    pub rect: (Pt, Pt),
+    pub compact: bool,
 }
 
-/// Where a Listener's name and mode badge sit, in screen pixels. Never rotated.
+fn rects_overlap(a: (Pt, Pt), b: (Pt, Pt)) -> bool {
+    a.0 .0 < b.1 .0 && b.0 .0 < a.1 .0 && a.0 .1 < b.1 .1 && b.0 .1 < a.1 .1
+}
+
+/// Lays out the badge of every Listener given as `(centre, radius)` per slot. The selected
+/// Listener goes first and always keeps its full badge; the others, in slot order, shrink to a
+/// compact badge and then step down until they clear the badges already placed. Painting and hit
+/// testing both use this, so what is drawn is what is hit.
+pub fn layout_badges(
+    markers: &[Option<(Pt, f32)>],
+    selected: Option<usize>,
+) -> Vec<Option<BadgeSlot>> {
+    let order = selected
+        .into_iter()
+        .chain((0..markers.len()).filter(|&k| Some(k) != selected));
+    let mut slots = vec![None; markers.len()];
+    let mut placed: Vec<(Pt, Pt)> = Vec::new();
+    for k in order {
+        let Some((centre, radius)) = markers.get(k).copied().flatten() else {
+            continue;
+        };
+        let full = marker_badge(centre, radius);
+        let slot = if Some(k) == selected || !placed.iter().any(|r| rects_overlap(*r, full)) {
+            BadgeSlot {
+                rect: full,
+                compact: false,
+            }
+        } else {
+            let (min, max) = full;
+            let mid = (min.0 + max.0) * 0.5;
+            let height = max.1 - min.1;
+            let step = height + BADGE_NUDGE_GAP;
+            let mut rect = full;
+            for n in 0..=MAX_BADGE_NUDGES {
+                let dy = n as f32 * step;
+                rect = (
+                    (mid - COMPACT_BADGE_HALF_W, min.1 + dy),
+                    (mid + COMPACT_BADGE_HALF_W, max.1 + dy),
+                );
+                if !placed.iter().any(|r| rects_overlap(*r, rect)) {
+                    break;
+                }
+            }
+            BadgeSlot {
+                rect,
+                compact: true,
+            }
+        };
+        placed.push(slot.rect);
+        slots[k] = Some(slot);
+    }
+    slots
+}
+
+/// Where a Listener's name and mode badge sit in the solid 3D view, in screen pixels. Never
+/// rotated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListenerLabels {
     /// Top centre of the name.
@@ -272,8 +411,7 @@ pub struct ListenerLabels {
     pub badge: (Pt, Pt),
 }
 
-/// Name and badge stacked under `lowest_y`, the lowest screen y of ring and facing mark. Top and
-/// 3D view share it so that painting and hit testing agree.
+/// Name and badge stacked under `lowest_y`, the lowest screen y of the Listener solid.
 pub fn listener_labels(centre_x: f32, lowest_y: f32, name_height: f32) -> ListenerLabels {
     let name_top = lowest_y + LISTENER_NAME_GAP;
     let top = name_top + name_height + LISTENER_BADGE_GAP;
@@ -289,120 +427,20 @@ pub fn listener_labels(centre_x: f32, lowest_y: f32, name_height: f32) -> Listen
     }
 }
 
-/// Top-view labels of a Listener at screen position `centre`; a facing mark that reaches below
-/// the ring pushes them down.
-pub fn listener_layout(centre: Pt, yaw_deg: f32) -> ListenerLabels {
-    let mark_bottom = listener_mark_points(centre, yaw_deg)
-        .iter()
-        .map(|p| p.1)
-        .fold(f32::MIN, f32::max);
-    let lowest = (centre.1 + LISTENER_RING_RADIUS).max(mark_bottom);
-    listener_labels(centre.0, lowest, LISTENER_NAME_HEIGHT)
-}
-
-pub fn listener_badge_rect(centre: Pt, yaw_deg: f32) -> (Pt, Pt) {
-    listener_layout(centre, yaw_deg).badge
-}
-
-fn in_rect(p: Pt, rect: (Pt, Pt)) -> bool {
+pub fn in_rect(p: Pt, rect: (Pt, Pt)) -> bool {
     p.0 >= rect.0 .0 && p.0 <= rect.1 .0 && p.1 >= rect.0 .1 && p.1 <= rect.1 .1
 }
 
-fn near(p: Pt, q: Pt) -> bool {
-    (p.0 - q.0).hypot(p.1 - q.1) <= HANDLE_RADIUS
+fn near(p: Pt, q: Pt, radius: f32) -> bool {
+    (p.0 - q.0).hypot(p.1 - q.1) <= radius
 }
 
-fn distance_to_segment(p: Pt, a: Pt, b: Pt) -> f32 {
-    let ab = (b.0 - a.0, b.1 - a.1);
-    let len2 = ab.0 * ab.0 + ab.1 * ab.1;
-    let t = if len2 > 0.0 {
-        (((p.0 - a.0) * ab.0 + (p.1 - a.1) * ab.1) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p.0 - (a.0 + ab.0 * t)).hypot(p.1 - (a.1 + ab.1 * t))
+fn marker_contains(centre: Pt, p: Pt) -> bool {
+    near(p, centre, MARKER_RADIUS)
 }
 
-/// Whether `p` is inside the convex polygon or within `pad` pixels of its outline.
-fn polygon_contains(polygon: &[Pt], p: Pt, pad: f32) -> bool {
-    let (mut pos, mut neg) = (false, false);
-    for (i, &a) in polygon.iter().enumerate() {
-        let b = polygon[(i + 1) % polygon.len()];
-        let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
-        pos |= cross > 0.0;
-        neg |= cross < 0.0;
-    }
-    if !(pos && neg) {
-        return true;
-    }
-    pad > 0.0
-        && polygon
-            .iter()
-            .enumerate()
-            .any(|(i, &a)| distance_to_segment(p, a, polygon[(i + 1) % polygon.len()]) <= pad)
-}
-
-/// The convex hull stands in for the horn, which lies inside it.
-fn body_contains(tf: &Transform, shape: &Shape, p: Pt, pad: f32) -> bool {
-    let hull = horn(shape).hull.map(|q| tf.to_screen(q));
-    polygon_contains(&hull, p, pad)
-}
-
-fn handle_at(tf: &Transform, shape: &Shape, p: Pt) -> Option<Handle> {
-    Handle::ALL
-        .into_iter()
-        .find(|&h| near(p, handle_pos(tf, shape, h)))
-}
-
-fn source_hovered(tf: &Transform, s: &Shape, p: Pt) -> bool {
-    body_contains(tf, s, p, HANDLE_RADIUS)
-        || handle_at(tf, s, p).is_some()
-        || near(p, rotate_handle_pos(tf, s))
-}
-
-fn listener_body_contains(tf: &Transform, m: &ListenerGeom, p: Pt) -> bool {
-    let c = tf.to_screen((m.x, m.y));
-    (p.0 - c.0).hypot(p.1 - c.1) <= LISTENER_RING_RADIUS + LISTENER_HIT_PAD
-}
-
-fn listener_badge_hit(tf: &Transform, m: &ListenerGeom, p: Pt) -> bool {
-    in_rect(p, listener_badge_rect(tf.to_screen((m.x, m.y)), m.yaw_deg))
-}
-
-fn listener_hovered(tf: &Transform, m: &ListenerGeom, p: Pt) -> bool {
-    listener_body_contains(tf, m, p)
-        || near(
-            p,
-            listener_rotate_handle_pos(tf.to_screen((m.x, m.y)), m.yaw_deg),
-        )
-        || listener_badge_hit(tf, m, p)
-}
-
-/// Topmost object whose hover region contains the pixel point. Paint order is every source by
-/// index, then every Listener by index, so Listeners cover sources and higher indices cover lower ones.
-pub fn hovered(
-    tf: &Transform,
-    shapes: &[Option<Shape>],
-    listeners: &[Option<ListenerGeom>],
-    p: Pt,
-) -> Option<Target> {
-    let listener = listeners
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, m)| m.is_some_and(|m| listener_hovered(tf, &m, p)))
-        .map(|(i, _)| Target::Listener(i));
-    listener.or_else(|| {
-        shapes
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, s)| s.is_some_and(|s| source_hovered(tf, &s, p)))
-            .map(|(i, _)| Target::Source(i))
-    })
-}
-
-fn live_handle_hit(
+/// Handles of the selected object; they are drawn above everything and so are tested first.
+fn selected_handle_hit(
     tf: &Transform,
     shapes: &[Option<Shape>],
     listeners: &[Option<ListenerGeom>],
@@ -412,24 +450,59 @@ fn live_handle_hit(
     match target {
         Target::Source(i) => {
             let s = shapes.get(i).copied().flatten()?;
-            handle_at(tf, &s, p)
-                .map(|h| Hit::SourceHandle(i, h))
-                .or_else(|| near(p, rotate_handle_pos(tf, &s)).then_some(Hit::SourceRotate(i)))
+            let handles = source_handles(tf, &s);
+            Handle::ALL
+                .into_iter()
+                .zip(handles.resize)
+                .find(|(_, spot)| near(p, spot.pos, HANDLE_HIT_RADIUS))
+                .map(|(h, _)| Hit::SourceHandle(i, h))
+                .or_else(|| {
+                    near(p, handles.rotate, HANDLE_HIT_RADIUS).then_some(Hit::SourceRotate(i))
+                })
         }
         Target::Listener(i) => {
             let m = listeners.get(i).copied().flatten()?;
-            near(
-                p,
-                listener_rotate_handle_pos(tf.to_screen((m.x, m.y)), m.yaw_deg),
-            )
-            .then_some(Hit::ListenerRotate(i))
+            let handle = listener_rotate_handle_pos(tf.to_screen((m.x, m.y)), m.yaw_deg);
+            near(p, handle, HANDLE_HIT_RADIUS).then_some(Hit::ListenerRotate(i))
         }
     }
 }
 
-/// Resolves a pixel point to what a press there would grab. Handles are live only for the
-/// selected and the hovered object (the ones that draw them) and win over every body; badges
-/// are always live; bodies follow in reverse paint order.
+/// Badge layout of the Top view's Listeners.
+pub fn top_badges(
+    tf: &Transform,
+    listeners: &[Option<ListenerGeom>],
+    selected: Option<Target>,
+) -> Vec<Option<BadgeSlot>> {
+    let markers: Vec<_> = listeners
+        .iter()
+        .map(|m| m.map(|m| (tf.to_screen((m.x, m.y)), MARKER_RADIUS)))
+        .collect();
+    let selected = match selected {
+        Some(Target::Listener(k)) => Some(k),
+        _ => None,
+    };
+    layout_badges(&markers, selected)
+}
+
+fn listener_hit(
+    tf: &Transform,
+    m: &ListenerGeom,
+    badge: Option<BadgeSlot>,
+    i: usize,
+    p: Pt,
+) -> Option<Hit> {
+    let c = tf.to_screen((m.x, m.y));
+    if badge.is_some_and(|b| in_rect(p, b.rect)) {
+        Some(Hit::ListenerBadge(i))
+    } else {
+        marker_contains(c, p).then_some(Hit::Listener(i))
+    }
+}
+
+/// Resolves a pixel point to what a press there would grab, in the order things are drawn from
+/// the top: the selected object's handles, then Listeners (marker and badge, higher indices
+/// first), then sources (higher indices first). A region only answers where it is drawn.
 pub fn hit_test(
     tf: &Transform,
     shapes: &[Option<Shape>],
@@ -437,56 +510,73 @@ pub fn hit_test(
     selected: Option<Target>,
     p: Pt,
 ) -> Option<Hit> {
-    let hover = hovered(tf, shapes, listeners, p);
-    for t in selected.into_iter().chain(hover) {
-        if let Some(hit) = live_handle_hit(tf, shapes, listeners, t, p) {
-            return Some(hit);
-        }
-    }
-    if let Some(i) = listeners
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, m)| m.is_some_and(|m| listener_badge_hit(tf, &m, p)))
-        .map(|(i, _)| i)
-    {
-        return Some(Hit::ListenerBadge(i));
-    }
-    listeners
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, m)| m.is_some_and(|m| listener_body_contains(tf, &m, p)))
-        .map(|(i, _)| Hit::Listener(i))
+    let badges = top_badges(tf, listeners, selected);
+    selected
+        .and_then(|t| selected_handle_hit(tf, shapes, listeners, t, p))
         .or_else(|| {
-            shapes
+            listeners
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(_, s)| s.is_some_and(|s| body_contains(tf, &s, p, 0.0)))
-                .map(|(i, _)| Hit::Source(i))
+                .find_map(|(i, m)| listener_hit(tf, &(*m)?, badges[i], i, p))
+        })
+        .or_else(|| {
+            shapes.iter().enumerate().rev().find_map(|(i, s)| {
+                let s = (*s)?;
+                marker_contains(tf.to_screen((s.x, s.y)), p).then_some(Hit::Source(i))
+            })
         })
 }
 
-/// Yaw (degrees, clockwise from +y) that makes the front axis at `centre` point at `pointer`
-/// (both world). Snapped to multiples of `step_deg` when given.
-pub fn yaw_from_pointer(centre: Pt, pointer: Pt, step_deg: Option<f32>) -> f32 {
-    let deg = (pointer.0 - centre.0)
+/// Angle (degrees, clockwise from +y) of `pointer` seen from `centre`, both world.
+fn pointer_angle(centre: Pt, pointer: Pt) -> f32 {
+    (pointer.0 - centre.0)
         .atan2(pointer.1 - centre.1)
-        .to_degrees();
-    let deg = step_deg.map_or(deg, |s| (deg / s).round() * s);
-    wrap_deg(deg)
+        .to_degrees()
+}
+
+/// Yaw that makes the front axis at `centre` point at `pointer`, snapped to multiples of
+/// `step_deg` when given.
+pub fn yaw_from_pointer(centre: Pt, pointer: Pt, step_deg: Option<f32>) -> f32 {
+    yaw_from_pointer_grabbed(centre, pointer, 0.0, step_deg)
 }
 
 /// Yaw that makes a source's mouth, which faces away from its back axis, point at `pointer`.
 /// The snap applies to the final yaw so that snapped values stay multiples of the step.
 pub fn mouth_yaw_from_pointer(centre: Pt, pointer: Pt, step_deg: Option<f32>) -> f32 {
-    let deg = (pointer.0 - centre.0)
-        .atan2(pointer.1 - centre.1)
-        .to_degrees()
-        + 180.0;
-    let deg = step_deg.map_or(deg, |s| (deg / s).round() * s);
-    wrap_deg(deg)
+    mouth_yaw_from_pointer_grabbed(centre, pointer, 0.0, step_deg)
+}
+
+/// Like `yaw_from_pointer`, for a handle grabbed `grab_deg` away from the pointer's exact angle.
+pub fn yaw_from_pointer_grabbed(
+    centre: Pt,
+    pointer: Pt,
+    grab_deg: f32,
+    step_deg: Option<f32>,
+) -> f32 {
+    let deg = pointer_angle(centre, pointer) - grab_deg;
+    wrap_deg(step_deg.map_or(deg, |s| (deg / s).round() * s))
+}
+
+/// Like `mouth_yaw_from_pointer`, for a handle grabbed `grab_deg` away from the pointer's angle.
+pub fn mouth_yaw_from_pointer_grabbed(
+    centre: Pt,
+    pointer: Pt,
+    grab_deg: f32,
+    step_deg: Option<f32>,
+) -> f32 {
+    yaw_from_pointer_grabbed(centre, pointer, grab_deg - 180.0, step_deg)
+}
+
+/// How far the pointer's yaw at a press differs from the current yaw, so that the drag starts
+/// from the current value even when the handle sits off the exact axis.
+pub fn yaw_grab(centre: Pt, press: Pt, current_yaw_deg: f32, mouth: bool) -> f32 {
+    let raw = if mouth {
+        mouth_yaw_from_pointer(centre, press, None)
+    } else {
+        yaw_from_pointer(centre, press, None)
+    };
+    wrap_deg(raw - current_yaw_deg)
 }
 
 /// New height (m) for a vertical drag: moving up raises, `metres_per_px` converts the travel.
@@ -503,16 +593,11 @@ pub fn height_drag(
     clamp(snap_opt(z, grid), range)
 }
 
-/// Screen offset of an object's ground shadow: positive heights push it down the screen.
-pub fn shadow_offset(tf: &Transform, z: f32) -> Pt {
-    (0.0, tf.length(z * SHADOW_PER_METRE))
-}
-
 /// Selectable grid spacings (m). The persisted setting is an index into this table.
 pub const GRID_SPACINGS: [f32; 4] = [0.25, 0.5, 1.0, 2.0];
 pub const DEFAULT_GRID_INDEX: usize = 1;
 /// Grid lines closer than this many pixels are merged into coarser ones.
-const MIN_GRID_PIXELS: f32 = 4.0;
+pub const MIN_GRID_PIXELS: f32 = 4.0;
 
 /// Spacing for a persisted index; out-of-range values fall back to the default.
 pub fn grid_spacing(index: usize) -> f32 {
@@ -552,19 +637,9 @@ pub fn grid_lines(min: f32, max: f32, spacing: f32) -> Vec<f32> {
     (first..=last).map(|i| i as f32 * spacing).collect()
 }
 
-/// New size (m) for a handle drag. The width is symmetric about the centre, so twice the
-/// pointer's distance from it along the width axis; with a grid the half-width is a non-zero
-/// multiple of it. The depth is the pointer's distance along the back axis, not doubled, because
-/// the mouth line passes through the centre; with a grid it is a non-zero multiple of it, and a
-/// pointer in front of the mouth gives the minimum.
-pub fn resize(
-    handle: Handle,
-    center: Pt,
-    pointer: Pt,
-    yaw_deg: f32,
-    range: Range,
-    grid: Option<f32>,
-) -> f32 {
+/// The quantity a handle drag controls, read straight off the pointer: twice the distance from
+/// the centre along the width axis for the width, the distance along the back axis for the depth.
+fn pointer_size(handle: Handle, center: Pt, pointer: Pt, yaw_deg: f32) -> f32 {
     let (s, c) = yaw_deg.to_radians().sin_cos();
     let axis = if handle.is_horizontal() {
         (c, -s)
@@ -573,11 +648,40 @@ pub fn resize(
     };
     let along = (pointer.0 - center.0) * axis.0 + (pointer.1 - center.1) * axis.1;
     if handle.is_horizontal() {
-        let half = along.abs();
+        2.0 * along.abs()
+    } else {
+        along
+    }
+}
+
+/// How far the pointer's reading at a press differs from the current size. A handle that was
+/// pushed away from its true spot, or grabbed off-centre, would otherwise make the size jump.
+pub fn resize_grab(handle: Handle, center: Pt, press: Pt, yaw_deg: f32, current: f32) -> f32 {
+    pointer_size(handle, center, press, yaw_deg) - current
+}
+
+/// New size (m) for a handle drag whose press was `grab` away from the current size (see
+/// `resize_grab`). The width is symmetric about the centre, so twice the pointer's distance from
+/// it along the width axis; with a grid the half-width is a non-zero multiple of it. The depth is
+/// the pointer's distance along the back axis, not doubled, because the mouth line passes through
+/// the centre; with a grid it is a non-zero multiple of it, and a pointer in front of the mouth
+/// gives the minimum.
+pub fn resize_grabbed(
+    handle: Handle,
+    center: Pt,
+    pointer: Pt,
+    yaw_deg: f32,
+    grab: f32,
+    range: Range,
+    grid: Option<f32>,
+) -> f32 {
+    let size = pointer_size(handle, center, pointer, yaw_deg) - grab;
+    if handle.is_horizontal() {
+        let half = size * 0.5;
         let half = grid.map_or(half, |g| snap(half, g).max(g));
         clamp(2.0 * half, range)
     } else {
-        let depth = grid.map_or(along, |g| snap(along, g).max(g));
+        let depth = grid.map_or(size, |g| snap(size, g).max(g));
         clamp(depth, range)
     }
 }
@@ -635,6 +739,17 @@ mod tests {
     use super::*;
 
     const RECT: (f32, f32, f32, f32) = (10.0, 50.0, 880.0, 500.0);
+
+    fn resize(
+        handle: Handle,
+        center: Pt,
+        pointer: Pt,
+        yaw_deg: f32,
+        range: Range,
+        grid: Option<f32>,
+    ) -> f32 {
+        resize_grabbed(handle, center, pointer, yaw_deg, 0.0, range, grid)
+    }
     const X: Range = (-16.0, 16.0);
     const Y: Range = (-16.0, 16.0);
 
@@ -707,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn handle_wins_over_body_of_a_higher_source() {
+    fn selected_source_handle_is_hit_among_other_sources() {
         let t = tf();
         let low = shape(0.0, 8.0, 6.0, 4.0);
         let high = shape(0.0, 8.0, 12.0, 12.0);
@@ -720,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn unselected_unhovered_handles_do_not_capture_clicks() {
+    fn unselected_source_handles_do_not_capture_clicks() {
         let t = tf();
         let a = shape(0.0, 8.0, 4.0, 4.0);
         let far = t.to_screen((9.0, 2.0));
@@ -777,33 +892,125 @@ mod tests {
         assert_eq!(hit_test(&t, &[], &[None, None, None], None, p), None);
     }
 
+    fn badge_centre(t: &Transform, x: f32, y: f32) -> Pt {
+        let (min, max) = marker_badge(t.to_screen((x, y)), MARKER_RADIUS);
+        ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5)
+    }
+
+    fn crowded_listeners() -> [Option<ListenerGeom>; 3] {
+        [-2.0, 0.0, 2.0].map(|x| {
+            Some(ListenerGeom {
+                x,
+                y: -4.0,
+                yaw_deg: 0.0,
+            })
+        })
+    }
+
+    fn tight_transform() -> Transform {
+        // 30 px per metre puts neighbouring Listeners 60 px apart, closer than a full badge.
+        Transform::fit((0.0, 0.0, 340.0, 340.0))
+    }
+
     #[test]
-    fn badge_is_hit_even_when_nothing_is_selected_or_hovered_elsewhere() {
+    fn overlapping_badges_are_compacted_and_never_overlap() {
+        let t = tight_transform();
+        let listeners = crowded_listeners();
+        let slots = top_badges(&t, &listeners, None);
+        let slots: Vec<_> = slots.into_iter().flatten().collect();
+        assert!(!slots[0].compact);
+        assert!(slots[1].compact && slots[2].compact);
+        for (i, a) in slots.iter().enumerate() {
+            for b in &slots[i + 1..] {
+                assert!(!rects_overlap(a.rect, b.rect), "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_compact_badge_steps_down_when_it_still_collides() {
+        let at = |x: f32| Some(((x, 0.0), 14.0));
+        let slots = layout_badges(&[at(0.0), at(5.0), at(10.0)], None);
+        let [a, b, c] = [0, 1, 2].map(|k| slots[k].unwrap());
+        assert!(b.compact && c.compact);
+        assert!(b.rect.0 .1 > a.rect.0 .1 && c.rect.0 .1 > b.rect.0 .1);
+        assert!(!rects_overlap(b.rect, c.rect));
+    }
+
+    #[test]
+    fn the_selected_listener_keeps_its_full_badge() {
+        let t = tight_transform();
+        let listeners = crowded_listeners();
+        let slots = top_badges(&t, &listeners, Some(Target::Listener(2)));
+        assert!(!slots[2].unwrap().compact);
+        assert!(slots[0].unwrap().compact && slots[1].unwrap().compact);
+        for k in [0, 1] {
+            assert!(!rects_overlap(
+                slots[2].unwrap().rect,
+                slots[k].unwrap().rect
+            ));
+        }
+    }
+
+    #[test]
+    fn the_hit_rect_of_a_badge_is_the_drawn_rect() {
+        let t = tight_transform();
+        let listeners = crowded_listeners();
+        for selected in [None, Some(Target::Listener(1))] {
+            let slots = top_badges(&t, &listeners, selected);
+            for (k, slot) in slots.iter().enumerate() {
+                let (min, max) = slot.unwrap().rect;
+                let inside = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+                assert_eq!(
+                    hit_test(&t, &[], &listeners, selected, inside),
+                    Some(Hit::ListenerBadge(k))
+                );
+                let outside = (max.0 + 1.0, max.1 + 1.0);
+                assert!(!matches!(
+                    hit_test(&t, &[], &listeners, selected, outside),
+                    Some(Hit::ListenerBadge(j)) if j == k
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn badge_is_hit_even_when_nothing_is_selected() {
         let t = tf();
         let listeners = [listener(0.0, -4.0, 0.0)];
-        let (min, max) = listener_badge_rect(t.to_screen((0.0, -4.0)), 0.0);
-        let p = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        let p = badge_centre(&t, 0.0, -4.0);
         assert_eq!(
             hit_test(&t, &[], &listeners, None, p),
             Some(Hit::ListenerBadge(0))
         );
+        let (min, max) = marker_badge(t.to_screen((0.0, -4.0)), MARKER_RADIUS);
+        assert_eq!(
+            hit_test(&t, &[], &listeners, None, (max.0 + 1.0, max.1 + 1.0)),
+            None
+        );
+        assert_eq!(
+            hit_test(&t, &[], &listeners, None, (min.0 + 0.5, min.1 + 0.5)),
+            Some(Hit::ListenerBadge(0))
+        );
     }
-
     #[test]
-    fn badge_wins_over_a_source_body_beneath_it() {
+    fn badge_wins_over_a_source_marker_beneath_it() {
         let t = tf();
-        let shapes = [Some(shape(0.0, -4.0, 12.0, 12.0))];
         let listeners = [listener(0.0, -4.0, 0.0)];
-        let (min, max) = listener_badge_rect(t.to_screen((0.0, -4.0)), 0.0);
-        let p = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        let p = badge_centre(&t, 0.0, -4.0);
+        let under = t.to_world(p);
+        let shapes = [Some(shape(under.0, under.1, 2.0, 2.0))];
         assert_eq!(
             hit_test(&t, &shapes, &listeners, None, p),
             Some(Hit::ListenerBadge(0))
         );
+        assert_eq!(
+            hit_test(&t, &shapes, &[None], None, p),
+            Some(Hit::Source(0))
+        );
     }
-
     #[test]
-    fn source_rotate_handle_is_live_only_when_selected_or_hovered() {
+    fn source_rotate_handle_is_live_only_when_its_source_is_selected() {
         let t = tf();
         let s = shape(0.0, 8.0, 4.0, 4.0);
         let shapes = [Some(s), Some(shape(8.0, 0.0, 2.0, 2.0))];
@@ -812,61 +1019,127 @@ mod tests {
             hit_test(&t, &shapes, &[], Some(Target::Source(0)), p),
             Some(Hit::SourceRotate(0))
         );
+        assert_eq!(hit_test(&t, &shapes, &[], Some(Target::Source(1)), p), None);
+        assert_eq!(hit_test(&t, &shapes, &[], None, p), None);
+        let beyond = (p.0, p.1 + 3.0 * HANDLE_HIT_RADIUS);
         assert_eq!(
-            hit_test(&t, &shapes, &[], Some(Target::Source(1)), p),
-            Some(Hit::SourceRotate(0)),
-            "hovering the handle region makes it live"
+            hit_test(&t, &shapes, &[], Some(Target::Source(0)), beyond),
+            None
         );
-        let beyond = (p.0, p.1 + 3.0 * HANDLE_RADIUS);
-        assert_eq!(hit_test(&t, &shapes, &[], None, beyond), None);
     }
-
     #[test]
-    fn pointer_on_an_unselected_rotate_handle_hovers_that_source() {
+    fn the_hidden_horn_does_not_capture_clicks() {
         let t = tf();
-        let s = shape(0.0, 8.0, 4.0, 4.0);
-        let p = rotate_handle_pos(&t, &s);
-        assert!(!body_contains(&t, &s, p, HANDLE_RADIUS));
-        assert_eq!(hovered(&t, &[Some(s)], &[], p), Some(Target::Source(0)));
-        assert_eq!(
-            hit_test(&t, &[Some(s)], &[], None, p),
-            Some(Hit::SourceRotate(0))
-        );
+        let upright = shape(0.0, 8.0, 6.0, 4.0);
+        let turned = rotated(0.0, 8.0, 6.0, 4.0, 90.0);
+        for s in [upright, turned] {
+            let shapes = [Some(s)];
+            // Halfway to the mouth ends and the throat lie outside the marker.
+            for end in [mouth_end(&s, -1.0), mouth_end(&s, 1.0), throat_end(&s)] {
+                let p = t.to_screen(((end.0 + s.x) * 0.5, (end.1 + s.y) * 0.5));
+                let c = t.to_screen((s.x, s.y));
+                assert!((p.0 - c.0).hypot(p.1 - c.1) > MARKER_RADIUS);
+                assert_eq!(hit_test(&t, &shapes, &[], None, p), None);
+            }
+        }
     }
 
     #[test]
-    fn listener_rotate_handle_is_live_only_when_selected_or_hovered() {
+    fn the_marker_is_hit_exactly_where_it_is_drawn() {
+        let t = tf();
+        let shapes = [Some(shape(1.0, 6.0, 6.0, 4.0))];
+        let c = t.to_screen((1.0, 6.0));
+        assert_eq!(hit_test(&t, &shapes, &[], None, c), Some(Hit::Source(0)));
+        let inside = (c.0 + MARKER_RADIUS - 0.5, c.1);
+        let outside = (c.0 + MARKER_RADIUS + 0.5, c.1);
+        assert_eq!(
+            hit_test(&t, &shapes, &[], None, inside),
+            Some(Hit::Source(0))
+        );
+        assert_eq!(hit_test(&t, &shapes, &[], None, outside), None);
+    }
+
+    #[test]
+    fn selected_handles_beat_the_markers_they_overlap() {
+        let t = tf();
+        let a = shape(0.0, 8.0, 0.5, 0.5);
+        for (handle_at, hit) in [
+            (rotate_handle_pos(&t, &a), Hit::SourceRotate(0)),
+            (
+                handle_pos(&t, &a, Handle::Back),
+                Hit::SourceHandle(0, Handle::Back),
+            ),
+            (
+                handle_pos(&t, &a, Handle::Left),
+                Hit::SourceHandle(0, Handle::Left),
+            ),
+        ] {
+            let under = t.to_world(handle_at);
+            let shapes = [Some(a), Some(shape(under.0, under.1, 2.0, 2.0))];
+            assert_eq!(
+                hit_test(&t, &shapes, &[], None, handle_at),
+                Some(Hit::Source(1))
+            );
+            assert_eq!(
+                hit_test(&t, &shapes, &[], Some(Target::Source(0)), handle_at),
+                Some(hit)
+            );
+        }
+    }
+
+    #[test]
+    fn selected_handles_beat_a_listener_badge() {
+        let t = tf();
+        let a = shape(0.0, 8.0, 0.5, 0.5);
+        let on = handle_pos(&t, &a, Handle::Right);
+        let w = t.to_world(on);
+        // Put a Listener whose badge centre is exactly on the handle.
+        let (min, max) = marker_badge((0.0, 0.0), MARKER_RADIUS);
+        let drop = (min.1 + max.1) * 0.5;
+        let listeners = [listener(w.0, w.1 + drop / t.length(1.0), 0.0)];
+        assert_eq!(
+            hit_test(&t, &[Some(a)], &listeners, None, on),
+            Some(Hit::ListenerBadge(0))
+        );
+        assert_eq!(
+            hit_test(&t, &[Some(a)], &listeners, Some(Target::Source(0)), on),
+            Some(Hit::SourceHandle(0, Handle::Right))
+        );
+    }
+    #[test]
+    fn listener_rotate_handle_is_live_only_when_its_listener_is_selected() {
         let t = tf();
         let listeners = [listener(0.0, -4.0, 0.0), listener(8.0, 0.0, 0.0)];
         let p = listener_rotate_handle_pos(t.to_screen((0.0, -4.0)), 0.0);
         assert_eq!(
-            hit_test(&t, &[], &listeners, Some(Target::Listener(1)), p),
-            Some(Hit::ListenerRotate(0)),
-            "hovering the handle region makes it live"
+            hit_test(&t, &[], &listeners, Some(Target::Listener(0)), p),
+            Some(Hit::ListenerRotate(0))
         );
-        assert_eq!(hovered(&t, &[], &listeners, p), Some(Target::Listener(0)));
-        let far = (p.0, p.1 - 3.0 * HANDLE_RADIUS);
+        assert_eq!(
+            hit_test(&t, &[], &listeners, Some(Target::Listener(1)), p),
+            None
+        );
+        assert_eq!(hit_test(&t, &[], &listeners, None, p), None);
+        let far = (p.0, p.1 - 3.0 * HANDLE_HIT_RADIUS);
         assert_eq!(
             hit_test(&t, &[], &listeners, Some(Target::Listener(0)), far),
             None
         );
     }
-
     #[test]
-    fn hovered_prefers_listeners_over_sources_and_higher_indices() {
+    fn listeners_cover_sources_and_higher_indices_cover_lower_ones() {
         let t = tf();
         let shapes = [
             Some(shape(0.0, 0.0, 8.0, 8.0)),
             Some(shape(0.0, 0.0, 8.0, 8.0)),
         ];
         let p = t.to_screen((0.0, 0.0));
-        assert_eq!(hovered(&t, &shapes, &[], p), Some(Target::Source(1)));
+        assert_eq!(hit_test(&t, &shapes, &[], None, p), Some(Hit::Source(1)));
         assert_eq!(
-            hovered(&t, &shapes, &[listener(0.0, 0.0, 0.0)], p),
-            Some(Target::Listener(0))
+            hit_test(&t, &shapes, &[listener(0.0, 0.0, 0.0)], None, p),
+            Some(Hit::Listener(0))
         );
     }
-
     #[test]
     fn hit_target_maps_to_the_owning_object() {
         assert_eq!(
@@ -878,33 +1151,6 @@ mod tests {
         assert_eq!(Hit::ListenerRotate(1).target(), Target::Listener(1));
         assert_eq!(Hit::ListenerBadge(0).target(), Target::Listener(0));
         assert_eq!(Hit::Listener(2).target(), Target::Listener(2));
-    }
-
-    #[test]
-    fn horn_body_lies_behind_the_mouth_and_follows_the_yaw() {
-        let t = tf();
-        let upright = shape(0.0, 8.0, 6.0, 4.0);
-        let turned = rotated(0.0, 8.0, 6.0, 4.0, 90.0);
-        // Behind the mouth at yaw 0 is +y; at yaw 90 it is +x.
-        let behind = t.to_screen((0.0, 9.0));
-        let in_front = t.to_screen((0.0, 7.0));
-        let to_the_right = t.to_screen((1.0, 8.0));
-        assert!(body_contains(&t, &upright, behind, 0.0));
-        assert!(!body_contains(&t, &upright, in_front, 0.0));
-        assert!(!body_contains(&t, &turned, t.to_screen((0.0, 12.0)), 0.0));
-        assert!(body_contains(&t, &turned, to_the_right, 0.0));
-        assert!(!body_contains(&t, &turned, t.to_screen((-1.0, 8.0)), 0.0));
-    }
-
-    #[test]
-    fn hull_is_narrow_at_the_throat_and_pad_grows_it() {
-        let t = tf();
-        let s = shape(0.0, 8.0, 8.0, 4.0);
-        let near_throat = t.to_screen((3.0, 11.9));
-        let near_mouth = t.to_screen((2.0, 8.5));
-        assert!(!body_contains(&t, &s, near_throat, 0.0));
-        assert!(body_contains(&t, &s, near_mouth, 0.0));
-        assert!(body_contains(&t, &s, near_throat, 2.0 * t.length(1.0)));
     }
 
     #[test]
@@ -978,7 +1224,7 @@ mod tests {
             let s = rotated(1.0, 6.0, 4.0, 3.0, yaw);
             let c = t.to_screen((1.0, 6.0));
             let r = rotate_handle_pos(&t, &s);
-            assert!(approx((r.0 - c.0).hypot(r.1 - c.1), SOURCE_ROTATE_DISTANCE));
+            assert!(approx((r.0 - c.0).hypot(r.1 - c.1), ROTATE_DISTANCE));
             // The handle is on the side opposite to the throat.
             let back = handle_pos(&t, &s, Handle::Back);
             let dot = (r.0 - c.0) * (back.0 - c.0) + (r.1 - c.1) * (back.1 - c.1);
@@ -987,67 +1233,105 @@ mod tests {
         let s = rotated(0.0, 0.0, 4.0, 3.0, 0.0);
         let c = t.to_screen((0.0, 0.0));
         let r = rotate_handle_pos(&t, &s);
-        assert!(approx(r.0, c.0) && approx(r.1 - c.1, SOURCE_ROTATE_DISTANCE));
+        assert!(approx(r.0, c.0) && approx(r.1 - c.1, ROTATE_DISTANCE));
     }
-
     #[test]
     fn listener_direction_follows_yaw_on_screen() {
         let t = tf();
         let c = t.to_screen((0.0, -4.0));
-        let tip = LISTENER_RING_RADIUS + LISTENER_MARK_TIP;
         let east = listener_rotate_handle_pos(c, 90.0);
         assert!(east.0 > c.0 && approx(east.1, c.1));
         let north = listener_rotate_handle_pos(c, 0.0);
         assert!(north.1 < c.1 && approx(north.0, c.0));
-        assert!(approx(c.1 - north.1, tip + ROTATE_HANDLE_GAP));
-        let mark = listener_mark_points(c, 90.0);
-        assert!(mark.iter().all(|p| p.0 >= c.0 + LISTENER_RING_RADIUS));
-        assert!(approx(mark[2].0, c.0 + tip));
-        let mark = listener_mark_points(c, 0.0);
-        assert!(approx(mark[2].1, c.1 - tip));
-        assert!(approx(mark[0].1, c.1 - LISTENER_RING_RADIUS - 3.0));
-        assert!(approx(mark[1].0 - mark[0].0, 2.0 * LISTENER_MARK_HALF_BASE));
+        assert!(approx(c.1 - north.1, ROTATE_DISTANCE));
+        let south = listener_rotate_handle_pos(c, 180.0);
+        let (_, badge_max) = marker_badge(c, MARKER_RADIUS);
+        assert!(approx(south.0, c.0));
+        assert!(approx(
+            south.1,
+            badge_max.1 + HANDLE_HIT_RADIUS + ROTATE_BADGE_GAP
+        ));
     }
 
     #[test]
-    fn listener_labels_stack_below_the_lowest_of_ring_and_mark() {
+    fn a_listener_facing_down_keeps_its_badge_clickable() {
+        let t = tf();
+        let listeners = [listener(0.0, -4.0, 180.0)];
+        let c = t.to_screen((0.0, -4.0));
+        let (min, max) = marker_badge(c, MARKER_RADIUS);
+        let badge_centre = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        let selected = Some(Target::Listener(0));
+        assert_eq!(
+            hit_test(&t, &[], &listeners, selected, badge_centre),
+            Some(Hit::ListenerBadge(0))
+        );
+        let handle = listener_rotate_handle_pos(c, 180.0);
+        assert_eq!(
+            hit_test(&t, &[], &listeners, selected, handle),
+            Some(Hit::ListenerRotate(0))
+        );
+    }
+
+    #[test]
+    fn the_listener_rotate_handle_never_covers_its_badge_and_slides_with_yaw() {
+        let c = (300.0, 200.0);
+        let (min, max) = marker_badge(c, MARKER_RADIUS);
+        let mut prev = listener_rotate_handle_pos(c, 0.0);
+        for step in 1..=720 {
+            let yaw = step as f32 * 0.5;
+            let h = listener_rotate_handle_pos(c, yaw);
+            let dx = (min.0 - h.0).max(0.0).max(h.0 - max.0);
+            let dy = (min.1 - h.1).max(0.0).max(h.1 - max.1);
+            assert!(
+                dx.hypot(dy) > HANDLE_HIT_RADIUS,
+                "handle overlaps the badge at yaw {yaw}"
+            );
+            assert!((h.0 - c.0).hypot(h.1 - c.1) >= ROTATE_DISTANCE - 1e-3);
+            assert!(
+                (h.0 - prev.0).hypot(h.1 - prev.1) < 2.0,
+                "handle jumps at yaw {yaw}"
+            );
+            prev = h;
+        }
+    }
+    #[test]
+    fn listener_labels_stack_below_the_lowest_point_of_the_solid() {
         let c = (100.0, 200.0);
-        // Mark pointing up: the ring is the lowest part.
-        let up = listener_layout(c, 0.0);
-        let ring_bottom = c.1 + LISTENER_RING_RADIUS;
-        assert!(approx(up.name_top.0, c.0));
-        assert!(approx(up.name_top.1, ring_bottom + 5.0));
-        let (min, max) = up.badge;
+        let labels = listener_labels(c.0, c.1 + 30.0, LISTENER_NAME_HEIGHT);
+        assert!(approx(labels.name_top.0, c.0));
+        assert!(approx(labels.name_top.1, c.1 + 30.0 + 5.0));
+        let (min, max) = labels.badge;
         assert!(approx(max.0 - min.0, 34.0) && approx(max.1 - min.1, 20.0));
         assert!(approx((min.0 + max.0) * 0.5, c.0));
-        assert!(approx(min.1, up.name_top.1 + LISTENER_NAME_HEIGHT + 4.0));
-        // Mark pointing down: it reaches below the ring and pushes name and badge down.
-        let down = listener_layout(c, 180.0);
-        let tip = c.1 + LISTENER_RING_RADIUS + LISTENER_MARK_TIP;
-        assert!(approx(down.name_top.1, tip + 5.0));
-        assert!(down.name_top.1 > up.name_top.1 && down.badge.0 .1 > up.badge.0 .1);
-        assert!(down.badge.0 .1 > down.name_top.1);
-        // Sideways marks stay within the ring's vertical extent.
         assert!(approx(
-            listener_layout(c, 90.0).name_top.1,
-            ring_bottom + 5.0
+            min.1,
+            labels.name_top.1 + LISTENER_NAME_HEIGHT + 4.0
         ));
-        assert_eq!(listener_badge_rect(c, 180.0), down.badge);
     }
 
     #[test]
-    fn listener_body_is_the_ring_plus_a_margin() {
-        let t = tf();
-        let m = ListenerGeom {
-            x: 0.0,
-            y: -4.0,
-            yaw_deg: 0.0,
-        };
-        let c = t.to_screen((m.x, m.y));
-        assert!(listener_body_contains(&t, &m, (c.0 + 15.9, c.1)));
-        assert!(!listener_body_contains(&t, &m, (c.0 + 16.2, c.1)));
+    fn marker_badge_hangs_below_the_marker_and_stays_upright() {
+        let c = (100.0, 200.0);
+        let (min, max) = marker_badge(c, MARKER_RADIUS);
+        assert!(approx((min.0 + max.0) * 0.5, c.0));
+        assert!(approx(max.0 - min.0, 2.0 * BADGE_HALF.0));
+        assert!(approx(max.1 - min.1, 2.0 * BADGE_HALF.1));
+        assert!(min.1 > c.1 + MARKER_RADIUS);
     }
-
+    #[test]
+    fn listener_marker_is_hit_exactly_where_it_is_drawn() {
+        let t = tf();
+        let listeners = [listener(0.0, -4.0, 0.0)];
+        let c = t.to_screen((0.0, -4.0));
+        assert_eq!(
+            hit_test(&t, &[], &listeners, None, (c.0 + MARKER_RADIUS - 0.5, c.1)),
+            Some(Hit::Listener(0))
+        );
+        assert_eq!(
+            hit_test(&t, &[], &listeners, None, (c.0 + MARKER_RADIUS + 0.5, c.1)),
+            None
+        );
+    }
     #[test]
     fn yaw_from_pointer_points_the_front_axis_at_the_pointer() {
         let c = (1.0, 2.0);
@@ -1219,19 +1503,6 @@ mod tests {
     }
 
     #[test]
-    fn shadow_falls_below_for_positive_heights_and_above_for_negative() {
-        let t = tf();
-        assert!(shadow_offset(&t, 2.0).1 > 0.0);
-        assert!(shadow_offset(&t, -2.0).1 < 0.0);
-        assert_eq!(shadow_offset(&t, 0.0), (0.0, 0.0));
-        assert!(approx(
-            shadow_offset(&t, 2.0).1,
-            t.length(2.0 * SHADOW_PER_METRE)
-        ));
-        assert_eq!(shadow_offset(&t, 1.0).0, 0.0);
-    }
-
-    #[test]
     fn width_resize_is_symmetric_about_the_centre_and_clamped() {
         let c = (1.0, 5.0);
         let r = (0.5, 12.0);
@@ -1369,5 +1640,126 @@ mod tests {
                 occupied.push(p);
             }
         }
+    }
+
+    #[test]
+    fn a_handle_too_close_to_the_marker_is_pushed_out_along_its_axis() {
+        let t = tf();
+        let s = rotated(0.0, 8.0, 1.0, 0.5, 30.0);
+        let c = t.to_screen((0.0, 8.0));
+        for handle in Handle::ALL {
+            let spot = handle_spot(&t, &s, handle);
+            assert!(spot.pushed);
+            let d = (spot.pos.0 - c.0).hypot(spot.pos.1 - c.1);
+            assert!(approx(d, MIN_HANDLE_DISTANCE));
+            let axis = handle_axis(30.0, handle);
+            assert!(approx_pt(
+                spot.pos,
+                (
+                    c.0 + axis.0 * MIN_HANDLE_DISTANCE,
+                    c.1 + axis.1 * MIN_HANDLE_DISTANCE
+                )
+            ));
+            let reach = (spot.anchor.0 - c.0).hypot(spot.anchor.1 - c.1);
+            assert!(reach < MIN_HANDLE_DISTANCE);
+        }
+    }
+
+    #[test]
+    fn a_handle_far_enough_out_stays_on_its_true_point() {
+        let t = tf();
+        let s = rotated(0.0, 8.0, 6.0, 4.0, 0.0);
+        let spots = source_handles(&t, &s).resize;
+        assert!(spots
+            .iter()
+            .all(|spot| !spot.pushed && spot.pos == spot.anchor));
+        let left = spots[0].pos;
+        assert!(approx(t.to_screen((0.0, 8.0)).0 - left.0, t.length(3.0)));
+    }
+
+    #[test]
+    fn pushed_handles_are_grabbed_where_they_are_drawn() {
+        let t = tf();
+        let s = rotated(0.0, 8.0, 1.0, 0.5, 0.0);
+        let shapes = [Some(s)];
+        let spot = handle_spot(&t, &s, Handle::Right);
+        assert!(spot.pushed);
+        assert_eq!(
+            hit_test(&t, &shapes, &[], Some(Target::Source(0)), spot.pos),
+            Some(Hit::SourceHandle(0, Handle::Right))
+        );
+        assert_eq!(
+            hit_test(&t, &shapes, &[], Some(Target::Source(0)), spot.anchor),
+            Some(Hit::Source(0))
+        );
+    }
+
+    #[test]
+    fn pressing_a_pushed_handle_does_not_change_the_size() {
+        let t = tf();
+        let range = (0.5, 12.0);
+        for yaw in [0.0, 30.0, 90.0, -120.0] {
+            for (w, d) in [(1.0, 0.5), (6.0, 4.0), (0.6, 9.0)] {
+                let s = rotated(1.0, 6.0, w, d, yaw);
+                let centre = (s.x, s.y);
+                for handle in Handle::ALL {
+                    let current = if handle.is_horizontal() { w } else { d };
+                    let press = t.to_world(handle_spot(&t, &s, handle).pos);
+                    let grab = resize_grab(handle, centre, press, yaw, current);
+                    // Held still, and with the pointer 2 m further along, the size moves by 2 m.
+                    let held = resize_grabbed(handle, centre, press, yaw, grab, range, None);
+                    assert!(
+                        approx(held, current),
+                        "{handle:?} yaw {yaw}: {held} vs {current}"
+                    );
+                    let axis = handle_axis(yaw, handle);
+                    let moved = (press.0 + axis.0 * 2.0, press.1 - axis.1 * 2.0);
+                    let grown = resize_grabbed(handle, centre, moved, yaw, grab, range, None);
+                    let expected = if handle.is_horizontal() {
+                        current + 4.0
+                    } else {
+                        current + 2.0
+                    };
+                    assert!(approx(grown, expected.min(range.1)), "{handle:?}: {grown}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pressing_the_rotate_handle_off_axis_does_not_change_the_yaw() {
+        let t = tf();
+        let centre = (1.0, 6.0);
+        for yaw in [0.0, 37.0, -140.0] {
+            let s = rotated(centre.0, centre.1, 4.0, 3.0, yaw);
+            let off = (4.0, -3.0);
+            let r = rotate_handle_pos(&t, &s);
+            let press = t.to_world((r.0 + off.0, r.1 + off.1));
+            let grab = yaw_grab(centre, press, yaw, true);
+            assert!(grab.abs() > 1.0);
+            assert!(approx(
+                mouth_yaw_from_pointer_grabbed(centre, press, grab, None),
+                yaw
+            ));
+            let l = listener(centre.0, centre.1, yaw).unwrap();
+            let lr = listener_rotate_handle_pos(t.to_screen((l.x, l.y)), yaw);
+            let lpress = t.to_world((lr.0 + off.0, lr.1 + off.1));
+            let lgrab = yaw_grab(centre, lpress, yaw, false);
+            assert!(approx(
+                yaw_from_pointer_grabbed(centre, lpress, lgrab, None),
+                yaw
+            ));
+        }
+    }
+
+    #[test]
+    fn grabbed_resize_still_snaps_the_resulting_size() {
+        let c = (0.0, 5.0);
+        let r = (0.5, 12.0);
+        // The press read 0.3 m more than the size: the half-extent 2.3 - 0.15 snaps to 2.
+        let got = resize_grabbed(Handle::Right, c, (2.3, 5.0), 0.0, 0.3, r, Some(1.0));
+        assert!(approx(got, 4.0));
+        let depth = resize_grabbed(Handle::Back, c, (0.0, 8.4), 0.0, 0.6, r, Some(1.0));
+        assert!(approx(depth, 3.0));
     }
 }

@@ -1,13 +1,21 @@
 mod camera;
+mod directivity_view;
 mod editor;
 mod horn_mesh;
+mod marker;
+mod meter;
 mod params;
+#[cfg(test)]
+mod preview;
 mod stage_geom;
 mod stage_view;
+mod toolbar;
 mod view3d;
 mod view3d_geom;
 
+use meter::{block_peaks, SourceMeters};
 use nice_plug::prelude::*;
+use nice_plug_egui::RepaintNotifier;
 use params::StageParams;
 use stage_core::{Engine, HrtfBank, NUM_SOURCES};
 use std::num::NonZeroU32;
@@ -27,6 +35,11 @@ struct OrchestrationStage {
     params: Arc<StageParams>,
     /// Built in `activate`, once the sample rate is known, with the sample rate it was built for.
     engine: Option<(f32, Engine)>,
+    /// Input peaks for the editor's glow; shared with it.
+    meters: Arc<SourceMeters>,
+    /// Wakes the editor when there is signal. egui's own delayed repaint does not fire inside a
+    /// host's window on macOS, so without this the glow only moved with the mouse.
+    repaint: RepaintNotifier,
 }
 
 impl Default for OrchestrationStage {
@@ -34,6 +47,8 @@ impl Default for OrchestrationStage {
         Self {
             params: Arc::new(StageParams::default()),
             engine: None,
+            meters: Arc::new(SourceMeters::default()),
+            repaint: RepaintNotifier::new(),
         }
     }
 }
@@ -86,7 +101,11 @@ impl Plugin for OrchestrationStage {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
-        editor::create(self.params.clone())
+        editor::create(
+            self.params.clone(),
+            self.meters.clone(),
+            self.repaint.clone(),
+        )
     }
 
     fn activate(
@@ -95,6 +114,7 @@ impl Plugin for OrchestrationStage {
         buffer_config: &BufferConfig,
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
+        self.meters.clear();
         let rate = buffer_config.sample_rate;
         let engine = match &mut self.engine {
             Some((built_for, engine)) if *built_for == rate => {
@@ -108,6 +128,7 @@ impl Plugin for OrchestrationStage {
     }
 
     fn reset(&mut self) {
+        self.meters.clear();
         if let Some((_, engine)) = &mut self.engine {
             engine.reset();
         }
@@ -136,10 +157,12 @@ impl Plugin for OrchestrationStage {
             .map_or([&mut [][..], &mut [][..]], |b| stereo_out(b.as_slice()));
         let listener1 = stereo_out(buffer.as_slice());
         let mut outputs = [listener1, listener2, listener3];
+        let scene = self.params.to_scene();
+        if block_peaks(&scene, &inputs, samples, &self.meters) {
+            self.repaint.request_repaint();
+        }
         match &mut self.engine {
-            Some((_, engine)) => {
-                engine.process(&self.params.to_scene(), &inputs, &mut outputs, samples)
-            }
+            Some((_, engine)) => engine.process(&scene, &inputs, &mut outputs, samples),
             None => outputs.iter_mut().flatten().for_each(|ch| ch.fill(0.0)),
         }
 
