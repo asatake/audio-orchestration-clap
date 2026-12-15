@@ -1,0 +1,12 @@
+[book]
+title = "Orchestration Stage Manual"
+authors = ["asatake"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/asatake/audio-orchestration-clap"
+site-url = "/audio-orchestration-clap/en/"
+
+[output.html.print]
+enable = true

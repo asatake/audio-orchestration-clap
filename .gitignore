@@ -3,3 +3,4 @@
 /vendor/*/.cargo_vcs_info.json
 /vendor/*/Cargo.lock
 .DS_Store
+/docs/manual/book
