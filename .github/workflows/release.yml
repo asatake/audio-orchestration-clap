@@ -10,12 +10,43 @@ env:
   RUST_VERSION: "1.99.1"
   CARGO_TERM_COLOR: always
   NAME: OrchestrationStage
+  MDBOOK_VERSION: "0.5.4"
 
 permissions:
   contents: read
 
 jobs:
+  manual:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install mdBook and a Japanese font
+        run: |
+          curl -fsSL "https://github.com/rust-lang/mdBook/releases/download/v$MDBOOK_VERSION/mdbook-v$MDBOOK_VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          # Without a CJK font Chrome prints the Japanese PDF as tofu.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
+      - name: Build the manual
+        run: docs/manual/build.sh --pdf
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manual
+          path: docs/manual/book/*.pdf
+          if-no-files-found: error
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/manual/book
+
   build:
+    needs: manual
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +81,11 @@ jobs:
         if: matrix.platform == 'windows'
         run: cargo run --locked -p xtask --release -- bundle orchestration_stage --release --locked
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: manual
+          path: manual
+
       - name: Package (macOS)
         if: matrix.platform == 'macos'
         shell: bash
@@ -62,7 +98,7 @@ jobs:
             # licence files sit beside the bundle because files added inside it would break
             # the signature.
             ditto "target/bundled/$NAME.$ext" "$stage/$NAME.$ext"
-            cp -R LICENSE NOTICE licenses "$stage/"
+            cp -R LICENSE NOTICE licenses manual/*.pdf "$stage/"
             codesign --verify --deep --strict "$stage/$NAME.$ext"
             ditto -c -k --norsrc --noextattr --keepParent "$stage" "dist/$NAME-macos-$ext.zip"
           done
@@ -76,7 +112,7 @@ jobs:
             $stage = "stage/$env:NAME-windows-$ext"
             New-Item -ItemType Directory -Force $stage | Out-Null
             Copy-Item -Recurse "target/bundled/$env:NAME.$ext" $stage
-            Copy-Item -Recurse LICENSE, NOTICE, licenses $stage
+            Copy-Item -Recurse LICENSE, NOTICE, licenses, manual/*.pdf $stage
             Compress-Archive -Path $stage -DestinationPath "dist/$env:NAME-windows-$ext.zip"
           }
 
@@ -107,6 +143,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: "{macos,windows}"
           path: dist
           merge-multiple: true
 
@@ -120,3 +157,18 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" dist/*.zip \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+
+  pages:
+    # A prerelease must not replace the manual of the latest stable release.
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
