@@ -12,7 +12,7 @@ use nice_plug_egui::{
     RepaintNotifier,
 };
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const EDITOR_SIZE: (f32, f32) = (900.0, 600.0);
 
@@ -23,6 +23,7 @@ pub struct StageApp {
     dir_gesture: Option<DirGesture>,
     meters: Arc<SourceMeters>,
     glow: GlowSmoother,
+    last_frame: Option<Instant>,
 }
 
 /// About 30 fps: enough for a 15 ms attack to read as a flash without keeping the editor busy.
@@ -40,6 +41,7 @@ pub fn create(params: Arc<StageParams>, meters: Arc<SourceMeters>) -> Option<Egu
             dir_gesture: None,
             meters,
             glow: GlowSmoother::default(),
+            last_frame: None,
         },
     )
 }
@@ -67,12 +69,27 @@ fn step_slots<'a>(
     }
 }
 
+/// Seconds since the previous frame. egui's `stable_dt` assumes a fixed 1/60 s whenever the last
+/// frame did not request an immediate repaint, which is always the case with timed repaints.
+fn frame_dt(last: Option<Instant>, now: Instant) -> f32 {
+    last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32())
+}
+
+const HEADER_H: f32 = 56.;
+const FOOTER_H: f32 = 44.;
+
+/// The stage canvas inside the editor area `r`, between header and footer.
+fn canvas_rect(r: egui::Rect) -> egui::Rect {
+    let mut canvas = r;
+    canvas.min.y += HEADER_H;
+    canvas.max.y -= FOOTER_H;
+    canvas
+}
+
 fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
     let r = ui.available_rect_before_wrap();
     ui.painter().rect_filled(r, 0., TOOLBAR_BG);
-    let mut canvas = r;
-    canvas.min.y += 56.;
-    canvas.max.y -= 44.;
+    let canvas = canvas_rect(r);
     ui.painter().rect_filled(canvas, 0., CANVAS_EDGE);
     let row = |ui: &mut Ui, y: f32, h: f32| {
         let rect =
@@ -83,8 +100,8 @@ fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         )
     };
-    let header = row(ui, r.top(), 56.);
-    let footer = row(ui, canvas.bottom(), 44.);
+    let header = row(ui, r.top(), HEADER_H);
+    let footer = row(ui, canvas.bottom(), FOOTER_H);
     let mut stage = ui.new_child(egui::UiBuilder::new().max_rect(canvas));
     stage.set_clip_rect(ui.clip_rect().intersect(canvas));
     stage.visuals_mut().panel_fill = CANVAS_EDGE;
@@ -101,6 +118,7 @@ impl NiceEguiApp for StageApp {
         // Peaks recorded while no editor was open must not light the first frame.
         self.meters.clear();
         self.glow.reset();
+        self.last_frame = None;
         self.gui = Some(nice_gui_ctx);
         Ok(())
     }
@@ -111,7 +129,9 @@ impl NiceEguiApp for StageApp {
         };
         let setter = gui.param_setter();
 
-        let dt = ui.input(|i| i.stable_dt);
+        let now = Instant::now();
+        let dt = frame_dt(self.last_frame, now);
+        self.last_frame = Some(now);
         let peaks = std::array::from_fn(|i| self.meters.take(i));
         let enabled = std::array::from_fn(|i| self.params.sources[i].on.value());
         self.glow.step(dt, &peaks, &enabled);
@@ -132,6 +152,14 @@ impl NiceEguiApp for StageApp {
 
 impl StageApp {
     #[cfg(test)]
+    pub(crate) fn test_canvas() -> egui::Rect {
+        canvas_rect(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(EDITOR_SIZE.0, EDITOR_SIZE.1),
+        ))
+    }
+
+    #[cfg(test)]
     pub(crate) fn for_preview(params: Arc<StageParams>) -> Self {
         Self {
             params,
@@ -140,6 +168,7 @@ impl StageApp {
             dir_gesture: None,
             meters: Arc::new(SourceMeters::default()),
             glow: GlowSmoother::default(),
+            last_frame: None,
         }
     }
 
@@ -180,5 +209,39 @@ impl StageApp {
             &mut self.view,
             &mut self.dir_gesture,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_frame_has_no_elapsed_time() {
+        assert_eq!(frame_dt(None, Instant::now()), 0.0);
+    }
+
+    #[test]
+    fn dt_is_the_real_time_between_frames() {
+        let t0 = Instant::now();
+        let dt = frame_dt(Some(t0), t0 + Duration::from_millis(33));
+        assert!((dt - 0.033).abs() < 1e-4, "{dt}");
+    }
+
+    #[test]
+    fn clock_going_backwards_gives_zero() {
+        let t0 = Instant::now();
+        assert_eq!(frame_dt(Some(t0 + Duration::from_secs(1)), t0), 0.0);
+    }
+
+    #[test]
+    fn a_long_stall_is_clamped_by_the_smoother() {
+        let t0 = Instant::now();
+        let stall = frame_dt(Some(t0), t0 + Duration::from_secs(10));
+        let (peaks, on) = ([1.0; 32], [true; 32]);
+        let (mut a, mut b) = (GlowSmoother::default(), GlowSmoother::default());
+        a.step(stall, &peaks, &on);
+        b.step(0.1, &peaks, &on);
+        assert_eq!(a.levels(), b.levels());
     }
 }

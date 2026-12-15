@@ -511,6 +511,12 @@ pub fn end_dir_gesture(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where the Dir cell was laid out last, so tests can aim at it.
+    pub(crate) static DIR_RECT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
 /// Draggable Dir value: one begin/end pair per drag, double-click resets to the default.
 fn dir_cell(
     ui: &mut Ui,
@@ -523,6 +529,8 @@ fn dir_cell(
     let param = &params.sources[index].directivity;
     let width = FOOTER_DIR_LABEL_W + DIR_CHARS as f32 * char_w;
     let (rect, _) = ui.allocate_exact_size(vec2(width, FOOTER_CELL_H), Sense::hover());
+    #[cfg(test)]
+    DIR_RECT.with(|c| c.set(Some(rect)));
     let r = ui
         .interact(rect, ui.scope_id().with("dir"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::ResizeHorizontal)

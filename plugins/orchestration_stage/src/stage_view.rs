@@ -51,6 +51,10 @@ pub(crate) enum Drag {
         index: usize,
         handle: Handle,
         grab: f32,
+        /// Screen position of the press. Until the pointer leaves it the size stays as it is:
+        /// snapping would otherwise push a size below the grid's minimum up to it on a press that
+        /// egui has already turned into a drag by holding.
+        press: Pt,
     },
     /// `grab` is the yaw the pointer read at the press minus the current yaw (degrees).
     SourceYaw {
@@ -260,7 +264,11 @@ fn apply_drag(
             index,
             handle,
             grab,
+            press,
         } => {
+            if pointer_screen == press {
+                return;
+            }
             let s = &params.sources[index];
             let center = (s.x.value(), s.y.value());
             let size = geom::resize_grabbed(
@@ -366,6 +374,7 @@ fn start_drag(
                 index,
                 handle,
                 grab,
+                press: origin,
             })
         }
         Hit::SourceRotate(index) => {
@@ -507,6 +516,12 @@ impl StageView {
         setter.end_set_parameter(&s.y);
         setter.end_set_parameter(&s.x);
         self.selected = Some(Target::Source(i));
+    }
+
+    /// The Top view's world-to-screen mapping for a canvas `rect`, as `show` computes it.
+    #[cfg(test)]
+    pub(crate) fn top_transform(&mut self, rect: Rect) -> Transform {
+        self.viewport.transform(rect)
     }
 
     pub fn show(&mut self, ui: &mut Ui, setter: &ParamSetter, params: &StageParams) {

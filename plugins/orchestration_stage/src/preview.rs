@@ -15,23 +15,62 @@ use nice_plug_core::params::internals::ParamPtr;
 use nice_plug_core::plugin::PluginState;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const PPP: f32 = 2.0;
 
-/// Applies parameter changes directly, with no host behind it.
-struct DirectContext;
+/// Begin/end bookkeeping of one parameter's edit gestures.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Gestures {
+    begins: u32,
+    ends: u32,
+    open: u32,
+    max_open: u32,
+}
+
+/// Applies parameter changes directly, with no host behind it, and records every gesture.
+#[derive(Default)]
+struct DirectContext {
+    gestures: Mutex<HashMap<usize, Gestures>>,
+}
+
+fn param_addr(param: ParamPtr) -> usize {
+    match param {
+        ParamPtr::FloatParam(p) => p as usize,
+        ParamPtr::IntParam(p) => p as usize,
+        ParamPtr::BoolParam(p) => p as usize,
+        ParamPtr::EnumParam(p) => p as usize,
+    }
+}
+
+impl DirectContext {
+    fn track(&self, param: ParamPtr, f: impl FnOnce(&mut Gestures)) {
+        let mut map = self.gestures.lock().expect("gesture lock");
+        f(map.entry(param_addr(param)).or_default());
+    }
+}
 
 impl GuiContextInner for DirectContext {
     fn plugin_api(&self) -> PluginApi {
         PluginApi::Standalone
     }
-    unsafe fn raw_begin_set_parameter(&self, _param: ParamPtr) {}
+    unsafe fn raw_begin_set_parameter(&self, param: ParamPtr) {
+        self.track(param, |g| {
+            g.begins += 1;
+            g.open += 1;
+            g.max_open = g.max_open.max(g.open);
+        });
+    }
     unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
         // SAFETY: every `ParamPtr` here comes from a `StageParams` that outlives the call.
         unsafe { param._internal_set_normalized_value(normalized) };
     }
-    unsafe fn raw_end_set_parameter(&self, _param: ParamPtr) {}
+    unsafe fn raw_end_set_parameter(&self, param: ParamPtr) {
+        self.track(param, |g| {
+            g.ends += 1;
+            g.open = g.open.saturating_sub(1);
+        });
+    }
     fn get_state(&self) -> PluginState {
         unimplemented!("the preview harness has no plugin state")
     }
@@ -309,7 +348,7 @@ fn shoot(
     params: &Arc<StageParams>,
     build: impl Fn(&mut StageApp, &ParamSetter) -> [f32; 32],
 ) {
-    let gui = GuiContext::new(Arc::new(DirectContext));
+    let gui = GuiContext::new(Arc::new(DirectContext::default()));
     let setter = gui.param_setter();
     let mut app = StageApp::for_preview(params.clone());
     let glow = build(&mut app, &setter);
@@ -417,6 +456,9 @@ fn preview_screenshots() {
     let p = fresh();
     shoot(dir, "single_top.png", Look::Top, &p, single_scene(&p));
 }
+
+#[cfg(test)]
+mod interaction;
 
 #[test]
 fn png_encoder_emits_valid_header_and_stored_blocks() {
