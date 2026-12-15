@@ -5,6 +5,8 @@ mod horn_mesh;
 mod marker;
 mod meter;
 mod params;
+#[cfg(test)]
+mod preview;
 mod stage_geom;
 mod stage_view;
 mod toolbar;

@@ -19,7 +19,7 @@ pub const EDITOR_SIZE: (f32, f32) = (900.0, 600.0);
 pub struct StageApp {
     params: Arc<StageParams>,
     gui: Option<GuiContext>,
-    view: StageView,
+    pub(crate) view: StageView,
     dir_gesture: Option<DirGesture>,
     meters: Arc<SourceMeters>,
     glow: GlowSmoother,
@@ -117,43 +117,7 @@ impl NiceEguiApp for StageApp {
         self.glow.step(dt, &peaks, &enabled);
         self.view.glow = *self.glow.levels();
         ui.ctx().request_repaint_after(METER_REPAINT);
-
-        let (mut header, mut stage, mut footer_ui) = layout(ui);
-        let actions = toolbar(&mut header, &self.params);
-        debug_assert!(
-            actions.spans.0 <= actions.spans.1,
-            "toolbar sections overlap"
-        );
-        if let Some(enable) = actions.source {
-            if enable {
-                self.view.add_source(&setter, &self.params)
-            } else {
-                self.view.remove_source(&setter, &self.params)
-            }
-        }
-        if let Some(enable) = actions.listener {
-            step_slots(
-                &setter,
-                self.params.listeners.iter().map(|l| &l.on),
-                enable,
-                1,
-            );
-        }
-        if actions.mode != self.params.view_mode() {
-            self.view.cancel_drag(&setter, &self.params);
-            self.params.set_view_mode(actions.mode);
-        }
-        match actions.mode {
-            ViewMode::Top => self.view.show(&mut stage, &setter, &self.params),
-            ViewMode::ThreeD => self.view.show_3d(&mut stage, &setter, &self.params),
-        }
-        footer(
-            &mut footer_ui,
-            &setter,
-            &self.params,
-            &mut self.view,
-            &mut self.dir_gesture,
-        );
+        self.draw(ui, &setter);
     }
 
     fn editor_closed(&mut self) {
@@ -163,5 +127,58 @@ impl NiceEguiApp for StageApp {
             end_dir_gesture(&setter, &self.params, &mut self.dir_gesture);
         }
         self.gui = None;
+    }
+}
+
+impl StageApp {
+    #[cfg(test)]
+    pub(crate) fn for_preview(params: Arc<StageParams>) -> Self {
+        Self {
+            params,
+            gui: None,
+            view: StageView::default(),
+            dir_gesture: None,
+            meters: Arc::new(SourceMeters::default()),
+            glow: GlowSmoother::default(),
+        }
+    }
+
+    pub(crate) fn draw(&mut self, ui: &mut Ui, setter: &ParamSetter) {
+        let (mut header, mut stage, mut footer_ui) = layout(ui);
+        let actions = toolbar(&mut header, &self.params);
+        debug_assert!(
+            actions.spans.0 <= actions.spans.1,
+            "toolbar sections overlap"
+        );
+        if let Some(enable) = actions.source {
+            if enable {
+                self.view.add_source(setter, &self.params)
+            } else {
+                self.view.remove_source(setter, &self.params)
+            }
+        }
+        if let Some(enable) = actions.listener {
+            step_slots(
+                setter,
+                self.params.listeners.iter().map(|l| &l.on),
+                enable,
+                1,
+            );
+        }
+        if actions.mode != self.params.view_mode() {
+            self.view.cancel_drag(setter, &self.params);
+            self.params.set_view_mode(actions.mode);
+        }
+        match actions.mode {
+            ViewMode::Top => self.view.show(&mut stage, setter, &self.params),
+            ViewMode::ThreeD => self.view.show_3d(&mut stage, setter, &self.params),
+        }
+        footer(
+            &mut footer_ui,
+            setter,
+            &self.params,
+            &mut self.view,
+            &mut self.dir_gesture,
+        );
     }
 }
