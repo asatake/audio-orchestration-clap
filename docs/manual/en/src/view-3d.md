@@ -24,9 +24,9 @@ The 3D view has no width, depth or yaw handles; change those in `Top`. The selec
 
 Choose the drawing style with `Field` / `Solid` in the footer.
 
-**Field** (default) draws the same disc markers as `Top`, in perspective. It shows stems down to the floor (z = 0), rings, fans, glow and the selected source's directivity outline.
+`Field` (default) draws the same disc markers as `Top`, in perspective. It shows stems down to the floor (z = 0), rings, fans, glow and the selected source's directivity outline.
 
-**Solid** draws shaded solids.
+`Solid` draws shaded solids.
 
 ![3D view (Solid)](img/sample_solid.png)
 

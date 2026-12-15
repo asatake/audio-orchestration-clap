@@ -10,4 +10,4 @@ Orchestration Stage is a CLAP / VST3 instrument that places multiple stereo inpu
 
 Sources and Listeners have a horizontal position (x, y), a height (z) and a horizontal facing direction. Switch between the `Top` view, seen from above, and the `3D` perspective view.
 
-日本語版: [マニュアル（日本語）](../ja/)
+日本語版: [マニュアル（日本語）](https://asatake.github.io/audio-orchestration-clap/ja/)

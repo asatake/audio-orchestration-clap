@@ -10,4 +10,4 @@ Orchestration Stage は、DAW 上の複数のステレオ入力を 3D 空間に�
 
 音源と Listener は水平の位置（x, y）に加えて、高さ（z）と水平方向の向きを持つ。画面は上から見た `Top` と立体的に見る `3D` を切り替えて使う。
 
-English version: [Manual (English)](../en/)
+English version: [Manual (English)](https://asatake.github.io/audio-orchestration-clap/en/)

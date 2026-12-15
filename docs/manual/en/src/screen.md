@@ -35,7 +35,7 @@ The area where you place sources and Listeners. See [Top view](top-view.md) and 
 | `X` / `Y` / `Z` / `Yaw` | Position and facing of the selected object (read-only) |
 | `Dir` | The source's directivity (shown only when a source is selected) |
 | `-` / `%` / `+` | Zoom |
-| `Reset view` | Returns the view to its initial state |
+| `Reset view` | Returns `Top` to 100 % and centres it; in `3D`, returns the camera to its default position |
 | `Field` / `Solid` | Drawing style of the 3D view (shown only in `3D`) |
 
 When nothing is selected, the footer shows hints. `Dir` is hidden when the window is too narrow.

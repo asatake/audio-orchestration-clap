@@ -20,7 +20,7 @@
 | Click a Listener's badge | Toggle `ST` / `BI` |
 | Drag the square `L` / `R` handle of the selected source | Change the width (symmetric, 0.5–12 m) |
 | Drag the square `Back` handle of the selected source | Change the depth (0.5–12 m). Display only; the sound does not change |
-| Drag the round handle in front of a source's mouth | Turn so the mouth points at the pointer (15° steps) |
+| Drag the round handle in front of the selected source's mouth | Turn so the mouth points at the pointer (15° steps) |
 | Drag the round handle in front of the selected Listener | Turn (15° steps) |
 | Right-drag an object (body, handle or badge) | Change the height z (up = higher, ±16 m) |
 | Scroll / pinch | Zoom at the pointer (100–600 %) |
