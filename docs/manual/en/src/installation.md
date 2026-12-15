@@ -7,7 +7,7 @@ Download one zip for the format you use from [Releases](https://github.com/asata
 | macOS (Apple Silicon / Intel) | [OrchestrationStage-macos-clap.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-macos-clap.zip) | [OrchestrationStage-macos-vst3.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-macos-vst3.zip) |
 | Windows (x64) | [OrchestrationStage-windows-clap.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-windows-clap.zip) | [OrchestrationStage-windows-vst3.zip](https://github.com/asatake/audio-orchestration-clap/releases/latest/download/OrchestrationStage-windows-vst3.zip) |
 
-Each zip contains the plug-in, `LICENSE`, `NOTICE` and `licenses/`. Quit Studio Pro before installing.
+Each zip contains the plug-in, this manual as PDF (Japanese and English), `LICENSE`, `NOTICE` and `licenses/`. Quit Studio Pro before installing.
 
 The macOS build is not notarized by Apple (ad-hoc signed only). Files downloaded in a browser carry a quarantine attribute, and the DAW cannot load them as they are. Remove it as described below.
 
