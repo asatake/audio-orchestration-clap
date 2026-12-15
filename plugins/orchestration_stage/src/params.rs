@@ -94,7 +94,7 @@ impl SourceParams {
         }
     }
 
-    fn to_source(&self) -> Source {
+    pub fn to_source(&self) -> Source {
         Source {
             on: self.on.value(),
             x: self.x.value(),

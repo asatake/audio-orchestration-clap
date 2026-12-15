@@ -16,6 +16,7 @@ use crate::view3d_geom::{self as scene, Hit3d, Item, Pick};
 use egui::{epaint::PathStroke, Color32, CursorIcon, PointerButton, Pos2, Sense};
 use egui::{Rect, Stroke, Ui};
 use nice_plug::prelude::*;
+use stage_core::NUM_SOURCES;
 
 /// Extent of the grid on the z = 0 plane (m), matching the parameter ranges.
 const GRID_EXTENT: f32 = 16.0;
@@ -297,6 +298,7 @@ impl StageView {
                 height_target,
                 hovered: hover.map(Hit3d::target),
                 background: ui.visuals().panel_fill,
+                glow: self.glow,
             },
         );
     }
@@ -310,6 +312,8 @@ struct SceneState {
     hovered: Option<Target>,
     /// Canvas colour, used to hide the grid behind rings and number badges.
     background: Color32,
+    /// Smoothed glow level of each source marker; the solid view does not show it.
+    glow: [f32; NUM_SOURCES],
 }
 
 fn paint_scene(
@@ -324,6 +328,7 @@ fn paint_scene(
         height_target,
         hovered,
         background,
+        glow: _,
     } = *state;
     paint_grid(painter, proj, params);
 

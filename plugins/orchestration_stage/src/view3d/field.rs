@@ -144,7 +144,10 @@ fn style_of(item: &FieldItem, state: &SceneState) -> MarkerStyle {
     MarkerStyle {
         selected: state.selected == Some(item.target),
         hovered: state.hovered == Some(item.target),
-        glow_level: 0.,
+        glow_level: match item.target {
+            Target::Source(i) => state.glow[i],
+            Target::Listener(_) => 0.,
+        },
     }
 }
 
@@ -169,7 +172,13 @@ fn paint_marker(p: &Painter, item: &FieldItem, state: &SceneState) {
     }
 }
 
-pub(super) fn paint(p: &Painter, proj: &Projection, items: &[FieldItem], state: &SceneState) {
+pub(super) fn paint(
+    p: &Painter,
+    proj: &Projection,
+    items: &[FieldItem],
+    params: &StageParams,
+    state: &SceneState,
+) {
     marker::paint_canvas(p, p.clip_rect());
     marker::paint_floor(p, proj, marker::label_angle_for_eye(proj.eye()));
     marker::paint_axis_dots(p, proj);
@@ -197,6 +206,9 @@ pub(super) fn paint(p: &Painter, proj: &Projection, items: &[FieldItem], state: 
             color_of(item.target),
             style_of(item, state),
         );
+        if let (Target::Source(i), true) = (item.target, state.selected == Some(item.target)) {
+            marker::paint_directivity_outline(p, proj, &params.sources[i].to_source());
+        }
     }
     for item in items {
         paint_marker(p, item, state);
@@ -217,10 +229,10 @@ impl Scene for Field {
         painter: &Painter,
         proj: &Projection,
         items: &[FieldItem],
-        _params: &StageParams,
+        params: &StageParams,
         state: &SceneState,
     ) {
-        paint(painter, proj, items, state);
+        paint(painter, proj, items, params, state);
     }
 }
 

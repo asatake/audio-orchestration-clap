@@ -16,6 +16,7 @@ use egui::{
     Stroke, Ui, Vec2,
 };
 use nice_plug::prelude::*;
+use stage_core::NUM_SOURCES;
 
 const SELECTION: Color32 = Color32::from_rgb(255, 246, 219);
 /// Base colours of the horn before shading, and the fixed colours of its inner surfaces.
@@ -136,6 +137,8 @@ pub struct StageView {
     pub(crate) drag_button: Option<PointerButton>,
     /// View in which `drag` was started.
     drag_view: ViewMode,
+    /// Smoothed glow level of each source, set by the app before every frame.
+    pub glow: [f32; NUM_SOURCES],
 }
 
 pub(crate) fn pt(p: Pos2) -> Pt {
@@ -633,6 +636,7 @@ impl StageView {
             height_target,
             rect,
             snap_highlight: snap.grid.and(moving),
+            glow: &self.glow,
         };
         paint(&painter, &ctx);
     }
@@ -662,6 +666,7 @@ struct PaintCtx<'a> {
     rect: Rect,
     /// Grid point (world) the dragged object snaps to.
     snap_highlight: Option<Pt>,
+    glow: &'a [f32; NUM_SOURCES],
 }
 
 impl PaintCtx<'_> {
@@ -681,7 +686,10 @@ impl PaintCtx<'_> {
         MarkerStyle {
             selected: self.selected == Some(target),
             hovered: self.hovered() == Some(target),
-            glow_level: 0.,
+            glow_level: match target {
+                Target::Source(i) => self.glow[i],
+                Target::Listener(_) => 0.,
+            },
         }
     }
 
@@ -933,6 +941,13 @@ fn paint_underlays(painter: &egui::Painter, ctx: &PaintCtx) {
         if let Some(s) = s {
             let style = ctx.style(Target::Source(i));
             marker::paint_underlay(painter, ctx.centre(s.x, s.y), SOURCE, style);
+            if style.selected {
+                marker::paint_directivity_outline(
+                    painter,
+                    ctx.tf,
+                    &ctx.params.sources[i].to_source(),
+                );
+            }
         }
     }
     for (k, m) in ctx.listeners.iter().enumerate() {

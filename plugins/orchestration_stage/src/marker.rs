@@ -5,9 +5,11 @@
 //! in by the caller, which owns the matching hit testing.
 
 use crate::camera::Projection;
+use crate::directivity_view;
 use crate::stage_geom::{self as geom, Handle, Hit, SourceHandles, Transform};
 use egui::epaint::Mesh;
 use egui::{vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use stage_core::Source;
 use std::f32::consts::{PI, TAU};
 
 pub const CANVAS_EDGE: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x16);
@@ -40,6 +42,7 @@ const SNAP_MARK_GAP: f32 = 3.;
 const SNAP_MARK_LEN: f32 = 6.;
 const GLOW_RADIUS: (f32, f32) = (40., 58.);
 const GLOW_ALPHA: f32 = 90.;
+const OUTLINE_ALPHA: u8 = 150;
 
 const FAN_PX: f32 = 100.;
 const FAN_EXTENT_M: (f32, f32) = (1.4, 4.5);
@@ -410,8 +413,7 @@ pub fn paint_yaw_fan(p: &Painter, map: &dyn WorldMap, fan: &Fan) {
 }
 
 /// Halos of a marker. They are soft and wide, so every marker's underlay goes below every
-/// disc: otherwise one object's halo would wash over its neighbours. The directivity outline
-/// of a later change belongs here too.
+/// disc: otherwise one object's halo would wash over its neighbours.
 pub fn paint_underlay(p: &Painter, c: Pos2, color: Color32, style: MarkerStyle) {
     if style.selected {
         glow(p, c, Vec2::splat(SELECTED_HALO), color, SELECTED_HALO_ALPHA);
@@ -421,6 +423,27 @@ pub fn paint_underlay(p: &Painter, c: Pos2, color: Color32, style: MarkerStyle) 
         let size = GLOW_RADIUS.0 + (GLOW_RADIUS.1 - GLOW_RADIUS.0) * level;
         glow(p, c, Vec2::splat(size), color, (level * GLOW_ALPHA) as u8);
     }
+}
+
+/// Outline of the source's HF directivity on the plane at its height. The on-screen size is
+/// fixed in pixels at the source and the points are placed in the world, so the Field view
+/// shows it in perspective.
+pub fn paint_directivity_outline(p: &Painter, map: &dyn WorldMap, src: &Source) {
+    let origin = [src.x, src.y, src.z];
+    let Some(mpp) = map.metres_per_px(origin) else {
+        return;
+    };
+    let stroke = Stroke::new(1.2, tint(SOURCE, OUTLINE_ALPHA));
+    let mut run = Vec::new();
+    for (angle, radius_px) in directivity_view::outline(src) {
+        let (s, c) = angle.to_radians().sin_cos();
+        let d = radius_px * mpp;
+        match map.map([origin[0] + d * s, origin[1] + d * c, origin[2]]) {
+            Some(q) => run.push(q),
+            None => flush(p, &mut run, stroke),
+        }
+    }
+    flush(p, &mut run, stroke);
 }
 
 fn paint_disc(p: &Painter, c: Pos2, r: f32, color: Color32, style: MarkerStyle) {

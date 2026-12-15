@@ -1,4 +1,5 @@
 use crate::marker::{CANVAS_EDGE, TOOLBAR_BG};
+use crate::meter::{GlowSmoother, SourceMeters};
 use crate::params::{StageParams, ViewMode};
 use crate::stage_view::StageView;
 use crate::toolbar::{end_dir_gesture, footer, toolbar, DirGesture};
@@ -11,6 +12,7 @@ use nice_plug_egui::{
     RepaintNotifier,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const EDITOR_SIZE: (f32, f32) = (900.0, 600.0);
 
@@ -19,9 +21,14 @@ pub struct StageApp {
     gui: Option<GuiContext>,
     view: StageView,
     dir_gesture: Option<DirGesture>,
+    meters: Arc<SourceMeters>,
+    glow: GlowSmoother,
 }
 
-pub fn create(params: Arc<StageParams>) -> Option<EguiEditor<StageApp>> {
+/// About 30 fps: enough for a 15 ms attack to read as a flash without keeping the editor busy.
+const METER_REPAINT: Duration = Duration::from_millis(33);
+
+pub fn create(params: Arc<StageParams>, meters: Arc<SourceMeters>) -> Option<EguiEditor<StageApp>> {
     create_egui_editor(
         EguiEditorState::from_size(LogicalSize::new(EDITOR_SIZE.0, EDITOR_SIZE.1), 1.0),
         RepaintNotifier::new(),
@@ -31,6 +38,8 @@ pub fn create(params: Arc<StageParams>) -> Option<EguiEditor<StageApp>> {
             gui: None,
             view: StageView::default(),
             dir_gesture: None,
+            meters,
+            glow: GlowSmoother::default(),
         },
     )
 }
@@ -89,6 +98,9 @@ impl NiceEguiApp for StageApp {
         nice_gui_ctx: GuiContext,
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        // Peaks recorded while no editor was open must not light the first frame.
+        self.meters.clear();
+        self.glow.reset();
         self.gui = Some(nice_gui_ctx);
         Ok(())
     }
@@ -98,6 +110,13 @@ impl NiceEguiApp for StageApp {
             return;
         };
         let setter = gui.param_setter();
+
+        let dt = ui.input(|i| i.stable_dt);
+        let peaks = std::array::from_fn(|i| self.meters.take(i));
+        let enabled = std::array::from_fn(|i| self.params.sources[i].on.value());
+        self.glow.step(dt, &peaks, &enabled);
+        self.view.glow = *self.glow.levels();
+        ui.ctx().request_repaint_after(METER_REPAINT);
 
         let (mut header, mut stage, mut footer_ui) = layout(ui);
         let actions = toolbar(&mut header, &self.params);
