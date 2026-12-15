@@ -31,6 +31,9 @@ jobs:
           # Without a CJK font Chrome prints the Japanese PDF as tofu.
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          # Ubuntu 24.04 blocks the unprivileged user namespaces Chrome's sandbox needs; lifting
+          # that keeps the sandbox on instead of falling back to --no-sandbox.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Build the manual
         run: docs/manual/build.sh --pdf
