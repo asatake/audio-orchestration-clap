@@ -20,6 +20,8 @@ pub const MIN_HANDLE_DISTANCE: f32 = MARKER_RADIUS + SELECTION_RING_GAP + HANDLE
 /// Pixels between a marker's centre and its rotate handle, in front of it.
 pub const ROTATE_DISTANCE: f32 = MIN_HANDLE_DISTANCE + 10.0;
 const SELECTION_RING_GAP: f32 = 5.0;
+/// Pixels kept between a Listener rotate handle's hit area and its own badge.
+const ROTATE_BADGE_GAP: f32 = 2.0;
 /// Half size of a Listener's mode badge and the pixels from the marker's edge to its centre.
 const BADGE_HALF: Pt = (34.0, 11.0);
 const BADGE_DROP: f32 = 18.0;
@@ -307,9 +309,24 @@ pub fn source_handles(tf: &Transform, shape: &Shape) -> SourceHandles {
     }
 }
 
-/// Screen position of a Listener's rotate handle, in front of the marker.
+/// Screen position of a Listener's rotate handle, in front of the marker. A selected Listener
+/// always has its full badge below it, so facing down would put the handle on the badge and take
+/// its clicks; the handle moves out past the badge's reach along the facing direction. The reach
+/// varies continuously with yaw, so the handle slides rather than jumps while rotating.
 pub fn listener_rotate_handle_pos(centre: Pt, yaw_deg: f32) -> Pt {
-    offset(centre, screen_axes(yaw_deg).1, ROTATE_DISTANCE)
+    let dir = screen_axes(yaw_deg).1;
+    let (min, max) = marker_badge(centre, MARKER_RADIUS);
+    let pad = HANDLE_HIT_RADIUS + ROTATE_BADGE_GAP;
+    let reach = [
+        (min.0 - pad, min.1 - pad),
+        (max.0 + pad, min.1 - pad),
+        (min.0 - pad, max.1 + pad),
+        (max.0 + pad, max.1 + pad),
+    ]
+    .iter()
+    .map(|q| (q.0 - centre.0) * dir.0 + (q.1 - centre.1) * dir.1)
+    .fold(f32::MIN, f32::max);
+    offset(centre, dir, ROTATE_DISTANCE.max(reach))
 }
 
 /// Mode badge `(min, max)` below a marker of `radius` pixels at `centre`. Never rotated; the top
@@ -1228,7 +1245,54 @@ mod tests {
         assert!(north.1 < c.1 && approx(north.0, c.0));
         assert!(approx(c.1 - north.1, ROTATE_DISTANCE));
         let south = listener_rotate_handle_pos(c, 180.0);
-        assert!(south.1 > c.1 && approx(south.1 - c.1, ROTATE_DISTANCE));
+        let (_, badge_max) = marker_badge(c, MARKER_RADIUS);
+        assert!(approx(south.0, c.0));
+        assert!(approx(
+            south.1,
+            badge_max.1 + HANDLE_HIT_RADIUS + ROTATE_BADGE_GAP
+        ));
+    }
+
+    #[test]
+    fn a_listener_facing_down_keeps_its_badge_clickable() {
+        let t = tf();
+        let listeners = [listener(0.0, -4.0, 180.0)];
+        let c = t.to_screen((0.0, -4.0));
+        let (min, max) = marker_badge(c, MARKER_RADIUS);
+        let badge_centre = ((min.0 + max.0) * 0.5, (min.1 + max.1) * 0.5);
+        let selected = Some(Target::Listener(0));
+        assert_eq!(
+            hit_test(&t, &[], &listeners, selected, badge_centre),
+            Some(Hit::ListenerBadge(0))
+        );
+        let handle = listener_rotate_handle_pos(c, 180.0);
+        assert_eq!(
+            hit_test(&t, &[], &listeners, selected, handle),
+            Some(Hit::ListenerRotate(0))
+        );
+    }
+
+    #[test]
+    fn the_listener_rotate_handle_never_covers_its_badge_and_slides_with_yaw() {
+        let c = (300.0, 200.0);
+        let (min, max) = marker_badge(c, MARKER_RADIUS);
+        let mut prev = listener_rotate_handle_pos(c, 0.0);
+        for step in 1..=720 {
+            let yaw = step as f32 * 0.5;
+            let h = listener_rotate_handle_pos(c, yaw);
+            let dx = (min.0 - h.0).max(0.0).max(h.0 - max.0);
+            let dy = (min.1 - h.1).max(0.0).max(h.1 - max.1);
+            assert!(
+                dx.hypot(dy) > HANDLE_HIT_RADIUS,
+                "handle overlaps the badge at yaw {yaw}"
+            );
+            assert!((h.0 - c.0).hypot(h.1 - c.1) >= ROTATE_DISTANCE - 1e-3);
+            assert!(
+                (h.0 - prev.0).hypot(h.1 - prev.1) < 2.0,
+                "handle jumps at yaw {yaw}"
+            );
+            prev = h;
+        }
     }
     #[test]
     fn listener_labels_stack_below_the_lowest_point_of_the_solid() {
