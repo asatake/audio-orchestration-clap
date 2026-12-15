@@ -212,7 +212,12 @@ impl Default for StageParams {
             snap_on: Arc::new(AtomicBool::new(true)),
             snap_grid: Arc::new(AtomicU8::new(DEFAULT_GRID_INDEX as u8)),
             view_mode: Arc::new(AtomicU8::new(0)),
-            camera: Arc::new(RwLock::new(Camera::default())),
+            // Start close to the initial pair. Reset view still shows the whole stage.
+            camera: Arc::new(RwLock::new(Camera {
+                azimuth_deg: -18.,
+                elevation_deg: 42.,
+                distance: 20.,
+            })),
         }
     }
 }

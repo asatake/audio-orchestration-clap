@@ -1,6 +1,7 @@
 //! 3D view: turns pointer input into camera and parameter gestures and paints the projected
 //! scene. Projection and picking live in `camera` and `view3d_geom`.
 
+mod field;
 use crate::camera::{Camera, Projection};
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, SOURCE_X_RANGE, SOURCE_Y_RANGE,
@@ -21,7 +22,7 @@ const GRID_EXTENT: f32 = 16.0;
 const ZOOM_EPSILON: f32 = 1e-4;
 /// Label glyph height in world metres, bounded by `LABEL_FONT_RANGE` pixels.
 const LABEL_METRES: f32 = 0.6;
-const LABEL_FONT_RANGE: (f32, f32) = (9.0, 14.0);
+const LABEL_FONT_RANGE: (f32, f32) = (13.0, 14.0);
 
 fn xy_ranges(target: Target) -> ((f32, f32), (f32, f32)) {
     match target {
@@ -140,8 +141,16 @@ impl StageView {
             }
         }
 
+        let solids = self.show_solids;
+        let project_items = |proj: &Projection| {
+            if solids {
+                scene::scene_items(proj, &shapes, &listeners, &source_z, &listener_z)
+            } else {
+                field::items(proj, &shapes, &listeners, &source_z, &listener_z)
+            }
+        };
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
+        let items = project_items(&proj);
 
         let started_by = [PointerButton::Primary, PointerButton::Secondary]
             .into_iter()
@@ -194,7 +203,7 @@ impl StageView {
 
         // Orbit, zoom and reset moved the camera: paint and hover-test the new frame.
         let proj = projection(params.camera(), rect);
-        let items = scene::scene_items(&proj, &shapes, &listeners, &source_z, &listener_z);
+        let items = project_items(&proj);
 
         let hover = response
             .hover_pos()
@@ -216,7 +225,8 @@ impl StageView {
             Some(Drag::Height { target, .. }) => Some(target),
             _ => None,
         };
-        paint_scene(
+        let draw = if solids { paint_scene } else { field::paint };
+        draw(
             &painter,
             &proj,
             &items,
@@ -320,14 +330,18 @@ fn paint_source(
         selected,
         item.z < 0.0,
     );
-    if let Some((l, r)) = item.letters_at {
-        paint_letter(painter, pos(l), "L");
-        paint_letter(painter, pos(r), "R");
+    if selected {
+        if let Some((l, r)) = item.letters_at {
+            paint_letter(painter, pos(l), "L");
+            paint_letter(painter, pos(r), "R");
+        }
     }
     let body_bottom = item.body.iter().map(|p| p.1).fold(f32::MIN, f32::max);
     match item.number_at {
-        Some(at) => {
-            let badge = paint_number_badge(painter, pos(at), index + 1, font, background, selected);
+        Some(_) => {
+            let top = item.body.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+            let anchor = Pos2::new(item.centre.0, top - 17.);
+            let badge = paint_number_badge(painter, anchor, index + 1, font, background, selected);
             body_bottom.max(badge.bottom())
         }
         None => body_bottom,
@@ -367,20 +381,26 @@ fn paint_listener(
 }
 
 fn paint_grid(painter: &egui::Painter, proj: &Projection, params: &StageParams) {
-    let alpha = if params.snap_enabled() { 28 } else { 12 };
-    let line = Stroke::new(1.0, Color32::from_white_alpha(alpha));
-    let axis_x = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd0, 0x58, 0x58, 120));
-    let axis_y = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x58, 0xb8, 0x68, 120));
-    let spacing = geom::visible_spacing(params.grid_spacing(), proj.pixels_per_metre_at_origin());
-    let lines = geom::grid_lines(-GRID_EXTENT, GRID_EXTENT, spacing);
-    for &v in &lines {
-        // Lines of constant x run along y, so x = 0 is the y axis.
-        let along_y = [[v, -GRID_EXTENT, 0.0], [v, GRID_EXTENT, 0.0]];
-        let along_x = [[-GRID_EXTENT, v, 0.0], [GRID_EXTENT, v, 0.0]];
-        for (ends, axis) in [(along_y, axis_y), (along_x, axis_x)] {
-            if let Some((a, b)) = proj.clip_segment(ends[0], ends[1]) {
-                let stroke = if v == 0.0 { axis } else { line };
-                painter.line_segment([pos(a), pos(b)], stroke);
+    let e = GRID_EXTENT;
+    let floor = proj.clip_polygon(&[[-e, -e, 0.], [e, -e, 0.], [e, e, 0.], [-e, e, 0.]]);
+    if floor.len() >= 3 {
+        painter.add(egui::Shape::convex_polygon(
+            screen_points(&floor),
+            Color32::from_rgb(24, 33, 46),
+            PathStroke::NONE,
+        ));
+    }
+    let spacing = geom::visible_spacing(
+        params.grid_spacing(),
+        proj.pixels_per_metre_at_origin() * 0.25,
+    );
+    for v in geom::grid_lines(-e, e, spacing) {
+        for (a, b) in [([v, -e, 0.], [v, e, 0.]), ([-e, v, 0.], [e, v, 0.])] {
+            if let Some((a, b)) = proj.clip_segment(a, b) {
+                painter.line_segment(
+                    [pos(a), pos(b)],
+                    crate::stage_view::grid_stroke(v, params.snap_enabled()),
+                );
             }
         }
     }

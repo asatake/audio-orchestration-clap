@@ -28,10 +28,10 @@ pub const LISTENER_MARK_BASE: f32 = 3.0;
 pub const LISTENER_MARK_TIP: f32 = 12.0;
 /// Gap between the lowest point of ring and facing mark and the top of the Listener name.
 const LISTENER_NAME_GAP: f32 = 5.0;
-/// Height of the 11 px Listener name; the badge sits below it.
-pub const LISTENER_NAME_HEIGHT: f32 = 13.0;
+/// Height of the 13 px Listener name; the badge sits below it.
+pub const LISTENER_NAME_HEIGHT: f32 = 16.0;
 /// Font size of the Listener name; `LISTENER_NAME_HEIGHT` is the line height reserved for it.
-pub const LISTENER_NAME_FONT: f32 = 11.0;
+pub const LISTENER_NAME_FONT: f32 = 13.0;
 pub const LISTENER_BADGE_SIZE: Pt = (34.0, 20.0);
 const LISTENER_BADGE_GAP: f32 = 4.0;
 /// Share of the horn depth taken by the flaring cone; the rest is the straight throat.
