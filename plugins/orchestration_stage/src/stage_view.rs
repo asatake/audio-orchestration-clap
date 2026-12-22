@@ -3,7 +3,7 @@
 
 use crate::camera::Camera;
 use crate::horn_mesh::{FaceKind, PaintFace};
-use crate::marker::{self, MarkerStyle, CANVAS_EDGE, LISTENER, SOURCE_MUTED};
+use crate::marker::{self, MarkerStyle, CANVAS_EDGE, LISTENER, SOURCE};
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, LISTENER_Z_RANGE, SOURCE_SIZE_RANGE,
     SOURCE_X_RANGE, SOURCE_Y_RANGE, SOURCE_Z_RANGE,
@@ -21,6 +21,8 @@ use stage_core::NUM_SOURCES;
 const SELECTION: Color32 = Color32::from_rgb(255, 246, 219);
 /// Base colours of the horn before shading, and the fixed colours of its inner surfaces.
 const HORN_OUTER: Color32 = Color32::from_rgb(255, 192, 100);
+/// What `HORN_OUTER` becomes on a muted source.
+const HORN_MUTED: Color32 = Color32::from_rgb(0x79, 0x87, 0x97);
 const HORN_THROAT: Color32 = Color32::from_rgb(208, 126, 50);
 const HORN_CAP: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x18);
 const HORN_INNER_CONE: Color32 = Color32::from_rgb(147, 79, 30);
@@ -33,6 +35,8 @@ const LISTENER_RING: Color32 = Color32::from_rgb(94, 224, 216);
 const LISTENER_MARK: Color32 = Color32::from_rgb(94, 224, 216);
 const LISTENER_INNER: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x55);
 const LISTENER_NAME: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe0);
+/// Space for the `M` left of the number in a muted source's number box.
+const MUTE_COLUMN_W: f32 = 14.;
 const BADGE_STEREO: Color32 = Color32::from_rgb(32, 65, 72);
 const BADGE_STEREO_TEXT: Color32 = Color32::from_rgb(150, 248, 240);
 const BADGE_BINAURAL: Color32 = Color32::from_rgb(92, 72, 166);
@@ -758,10 +762,12 @@ fn face_color(face: &PaintFace, selected: bool) -> Color32 {
     }
 }
 
-/// `color` as a grey of the same brightness, for the horn of a muted source.
-fn grey(color: Color32) -> Color32 {
-    let [r, g, b] = [color.r(), color.g(), color.b()].map(f32::from);
-    Color32::from_gray((0.299 * r + 0.587 * g + 0.114 * b).round() as u8)
+/// `color` of a sounding horn turned into the slate of a muted one, darker by the same steps so
+/// that the shading survives.
+fn slate(color: Color32) -> Color32 {
+    let luma =
+        |c: Color32| 0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b());
+    shaded(HORN_MUTED, luma(color) / luma(HORN_OUTER))
 }
 
 /// All faces as one mesh. One mesh because adjacent anti-aliased polygons would leave hairline
@@ -803,7 +809,13 @@ pub(crate) fn paint_horn(
     style: MarkerStyle,
     dashed: bool,
 ) {
-    let tone = |c: Color32| if style.muted { grey(c) } else { c };
+    let tone = |c: Color32| if style.muted { slate(c) } else { c };
+    let outline_painter = painter;
+    let mut body = painter.clone();
+    if style.muted {
+        body.multiply_opacity(marker::MUTED_OPACITY);
+    }
+    let painter = &body;
     paint_faces(painter, faces, |f| tone(face_color(f, style.selected)));
     let lip = Stroke::new(2., tone(HORN_LIP));
     // In Top the entire ring projects onto one segment. Stroking a closed,
@@ -815,12 +827,12 @@ pub(crate) fn paint_horn(
     }
     paint_silhouette(painter, silhouette, dashed);
     if style.selected {
-        paint_outline(painter, silhouette, Stroke::new(1.6, SELECTION), dashed);
+        let color = if style.muted { SOURCE } else { SELECTION };
+        paint_outline(outline_painter, silhouette, Stroke::new(1.6, color), dashed);
     }
 }
 
-/// Boxed source number centred on `anchor`, grey with a mute mark when muted; returns its
-/// rectangle.
+/// Boxed source number centred on `anchor`, `M 02` in slate when muted; returns its rectangle.
 pub(crate) fn paint_number_badge(
     painter: &egui::Painter,
     anchor: Pos2,
@@ -829,27 +841,38 @@ pub(crate) fn paint_number_badge(
     background: Color32,
     style: MarkerStyle,
 ) -> Rect {
-    let (number_color, edge) = if style.muted {
-        (SOURCE_MUTED, SOURCE_MUTED)
+    let (text_color, background, stroke) = if style.muted {
+        let look = marker::muted_look(style);
+        let stroke = if style.selected {
+            Stroke::new(1.5, SOURCE)
+        } else {
+            Stroke::new(1., look.edge)
+        };
+        (look.ink, look.fill, stroke)
+    } else if style.selected {
+        (CANVAS_EDGE, SOURCE, Stroke::new(1.5, SOURCE))
     } else {
-        (HORN_NUMBER, HORN_NUMBER_STROKE)
+        (HORN_NUMBER, background, Stroke::new(1., HORN_NUMBER_STROKE))
     };
-    let accent = marker::source_color(style.muted);
-    let (text_color, background, stroke) = if style.selected {
-        (CANVAS_EDGE, accent, Stroke::new(1.5, accent))
-    } else {
-        (number_color, background, Stroke::new(1., edge))
-    };
+    let mute_w = if style.muted { MUTE_COLUMN_W } else { 0. };
     let galley = painter.layout_no_wrap(
         format!("{number:02}"),
         FontId::monospace(font.max(13.)),
         text_color,
     );
-    let rect = Rect::from_center_size(anchor, galley.size() + Vec2::new(10.0, 5.0));
+    let rect = Rect::from_center_size(anchor, galley.size() + Vec2::new(10.0 + mute_w, 5.0));
     painter.rect(rect, 4.0, background, stroke, egui::StrokeKind::Inside);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    let number_at = rect.center() + Vec2::new(mute_w * 0.5, 0.) - galley.size() * 0.5;
+    painter.galley(number_at, galley, text_color);
     if style.muted {
-        marker::paint_mute_mark(painter, rect.right_top());
+        let divider = rect.left() + mute_w + 1.;
+        painter.vline(
+            divider,
+            rect.top() + 4.0..=rect.bottom() - 4.0,
+            Stroke::new(1., marker::tint(text_color, 80)),
+        );
+        let glyph = Pos2::new((rect.left() + divider) * 0.5 + 0.5, rect.center().y);
+        marker::paint_mute_glyph(painter, glyph, text_color);
     }
     rect
 }
@@ -933,7 +956,14 @@ fn world_bounds(tf: &Transform, rect: Rect) -> (Pt, Pt) {
 }
 
 fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
-    let fan = |x: f32, y: f32, heading_deg: f32, color: Color32, target: Target| {
+    let fan = |x: f32, y: f32, heading_deg: f32, target: Target| {
+        let (color, muted) = match target {
+            Target::Source(i) => {
+                let muted = ctx.params.sources[i].mute.value();
+                (marker::source_color(muted), muted)
+            }
+            Target::Listener(_) => (LISTENER, false),
+        };
         let active = ctx.selected == Some(target);
         marker::paint_yaw_fan(
             painter,
@@ -943,6 +973,7 @@ fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
                 heading_deg,
                 color,
                 active,
+                muted,
                 dim: marker::dim_for(crowded, active),
             },
         );
@@ -953,14 +984,13 @@ fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
                 s.x,
                 s.y,
                 marker::source_heading(s.yaw_deg),
-                marker::source_color(ctx.params.sources[i].mute.value()),
                 Target::Source(i),
             );
         }
     }
     for (k, m) in ctx.listeners.iter().enumerate() {
         if let Some(m) = m {
-            fan(m.x, m.y, m.yaw_deg, LISTENER, Target::Listener(k));
+            fan(m.x, m.y, m.yaw_deg, Target::Listener(k));
         }
     }
 }
@@ -982,8 +1012,7 @@ fn paint_underlays(painter: &egui::Painter, ctx: &PaintCtx) {
     for (i, s) in ctx.shapes.iter().enumerate() {
         if let Some(s) = s {
             let style = ctx.style(Target::Source(i));
-            let color = marker::source_color(style.muted);
-            marker::paint_underlay(painter, ctx.centre(s.x, s.y), color, style);
+            marker::paint_underlay(painter, ctx.centre(s.x, s.y), SOURCE, style);
             if style.selected {
                 marker::paint_directivity_outline(
                     painter,

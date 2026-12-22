@@ -2,7 +2,7 @@
 
 ![The screen](img/sample_top.png)
 
-The screen has a header at the top, the canvas in the middle and a footer at the bottom.
+The screen has a header at the top, the canvas in the middle, the mute list below it and a footer at the bottom.
 
 ## Header
 
@@ -28,12 +28,19 @@ The screen has a header at the top, the canvas in the middle and a footer at the
 
 The area where you place sources and Listeners. See [Top view](top-view.md) and [3D view](view-3d.md) for the controls.
 
+## Mute list (`Mute`)
+
+The numbers of the enabled sources are listed here. Click a number to silence that source for every Listener; an `M` appears above the number. Click again to unmute it.
+
+- The selection does not change, so you can switch several sources in a row. The selected source's number has an orange frame.
+- You can still move and turn a muted source on the stage.
+- If the numbers do not fit the width, scroll to reach the rest.
+
 ## Footer
 
 | Item | Description |
 | --- | --- |
 | `X` / `Y` / `Z` / `Yaw` | Position and facing of the selected object (read-only) |
-| `M` | Mutes or unmutes the source (shown only when a source is selected) |
 | `Dir` | The source's directivity (shown only when a source is selected) |
 | `-` / `%` / `+` | Zoom |
 | `Reset view` | Returns `Top` to 100 % and centres it; in `3D`, returns the camera to its default position |

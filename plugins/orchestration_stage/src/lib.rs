@@ -4,6 +4,7 @@ mod editor;
 mod horn_mesh;
 mod marker;
 mod meter;
+mod mute_bar;
 mod params;
 #[cfg(test)]
 mod preview;

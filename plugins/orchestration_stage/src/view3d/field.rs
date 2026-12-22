@@ -15,6 +15,7 @@ use egui::{vec2, Color32, Painter, Pos2, Rect, Stroke};
 const RADIUS_METRES: f32 = 0.58;
 const RADIUS_PX: (f32, f32) = (12., 19.);
 const STEM_ALPHA: u8 = 165;
+const MUTED_STEM_ALPHA: u8 = 130;
 const FOOT_RING_RADIUS: f32 = 5.3;
 const FOOT_DOT_RADIUS: f32 = 2.3;
 const FOOT_GLOW: egui::Vec2 = vec2(30., 13.);
@@ -135,13 +136,20 @@ fn color_of(target: Target, state: &SceneState) -> Color32 {
     }
 }
 
+fn is_muted(target: Target, state: &SceneState) -> bool {
+    matches!(target, Target::Source(i) if state.muted[i])
+}
+
 fn paint_stem(p: &Painter, item: &FieldItem, state: &SceneState) {
-    let Some((a, b)) = item.stem else { return };
+    let Some((_, b)) = item.stem else { return };
     let color = color_of(item.target, state);
+    let muted = is_muted(item.target, state);
     let foot = pos(b);
     let near_marker = pos(item.centre).distance(foot) <= item.radius + 4.;
     if p.clip_rect().expand(FOOT_MARGIN).contains(foot) && !near_marker {
-        marker::glow(p, foot, FOOT_GLOW, color, 45);
+        if !muted {
+            marker::glow(p, foot, FOOT_GLOW, color, 45);
+        }
         p.circle_stroke(
             foot,
             FOOT_RING_RADIUS,
@@ -149,9 +157,13 @@ fn paint_stem(p: &Painter, item: &FieldItem, state: &SceneState) {
         );
         p.circle_filled(foot, FOOT_DOT_RADIUS, color);
     }
+    let stem_alpha = if muted { MUTED_STEM_ALPHA } else { STEM_ALPHA };
+    let Some(start) = marker::leave_marker(pos(item.centre), item.radius, foot) else {
+        return;
+    };
     p.line_segment(
-        [pos(a), foot],
-        Stroke::new(1., marker::tint(color, STEM_ALPHA)),
+        [start, foot],
+        Stroke::new(1., marker::tint(color, stem_alpha)),
     );
 }
 
@@ -159,10 +171,7 @@ fn style_of(item: &FieldItem, state: &SceneState) -> MarkerStyle {
     MarkerStyle {
         selected: state.selected == Some(item.target),
         hovered: state.hovered == Some(item.target),
-        muted: match item.target {
-            Target::Source(i) => state.muted[i],
-            Target::Listener(_) => false,
-        },
+        muted: is_muted(item.target, state),
         glow_level: match item.target {
             Target::Source(i) => state.glow[i],
             Target::Listener(_) => 0.,
@@ -214,6 +223,7 @@ pub(super) fn paint(
                 heading_deg: item.heading_deg,
                 color: color_of(item.target, state),
                 active,
+                muted: is_muted(item.target, state),
                 dim: marker::dim_for(crowded, active),
             },
         );
