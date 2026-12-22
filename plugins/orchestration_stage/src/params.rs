@@ -1,6 +1,7 @@
 use crate::camera::Camera;
 use crate::stage_geom::{grid_spacing, DEFAULT_GRID_INDEX};
 use nice_plug::prelude::*;
+use nice_plug_core::plugin::{ParamValue, PluginState};
 use stage_core::{Listener, Scene, Source, NUM_LISTENERS, NUM_SOURCES};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
@@ -204,6 +205,18 @@ pub struct StageParams {
     pub camera: Arc<RwLock<Camera>>,
 }
 
+/// Unmutes the sources that `state` says nothing about. Loading a state only touches the
+/// parameters it contains, so one saved before mute existed would leave the instance's current
+/// mutes on and the preset partly silent.
+pub fn fill_missing_mutes(state: &mut PluginState) {
+    for n in 1..=NUM_SOURCES {
+        state
+            .params
+            .entry(format!("smute_{n}"))
+            .or_insert(ParamValue::Bool(false));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
     #[default]
@@ -303,6 +316,50 @@ mod tests {
             p.sources[0].mute = BoolParam::new("Mute", mute);
             assert_eq!(p.to_scene().sources[0].on, audible, "on {on}, mute {mute}");
         }
+    }
+
+    fn state_with(params: &[(&str, ParamValue)]) -> PluginState {
+        PluginState {
+            version: String::new(),
+            params: params
+                .iter()
+                .map(|(id, v)| (id.to_string(), v.clone()))
+                .collect(),
+            fields: Default::default(),
+        }
+    }
+
+    fn is_bool(state: &PluginState, id: &str, expected: bool) -> bool {
+        matches!(state.params.get(id), Some(ParamValue::Bool(v)) if *v == expected)
+    }
+
+    #[test]
+    fn a_state_without_mutes_unmutes_every_source() {
+        let mut state = state_with(&[("son_1", ParamValue::Bool(true))]);
+        fill_missing_mutes(&mut state);
+        let mutes: Vec<String> = StageParams::default()
+            .param_map()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .filter(|id| id.starts_with("smute"))
+            .collect();
+        assert_eq!(mutes.len(), NUM_SOURCES);
+        for id in &mutes {
+            assert!(is_bool(&state, id, false), "{id}");
+        }
+        assert!(is_bool(&state, "son_1", true));
+        assert_eq!(state.params.len(), NUM_SOURCES + 1);
+    }
+
+    #[test]
+    fn saved_mutes_are_kept() {
+        let mut state = state_with(&[
+            ("smute_3", ParamValue::Bool(true)),
+            ("smute_4", ParamValue::Bool(false)),
+        ]);
+        fill_missing_mutes(&mut state);
+        assert!(is_bool(&state, "smute_3", true));
+        assert!(is_bool(&state, "smute_4", false));
     }
 
     #[test]
