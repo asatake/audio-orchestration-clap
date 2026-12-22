@@ -4,6 +4,7 @@ mod editor;
 mod horn_mesh;
 mod marker;
 mod meter;
+mod mute_bar;
 mod params;
 #[cfg(test)]
 mod preview;
@@ -15,8 +16,9 @@ mod view3d_geom;
 
 use meter::{block_peaks, SourceMeters};
 use nice_plug::prelude::*;
+use nice_plug_core::plugin::PluginState;
 use nice_plug_egui::RepaintNotifier;
-use params::StageParams;
+use params::{fill_missing_mutes, StageParams};
 use stage_core::{Engine, HrtfBank, NUM_SOURCES};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -108,6 +110,10 @@ impl Plugin for OrchestrationStage {
         )
     }
 
+    fn filter_state(state: &mut PluginState) {
+        fill_missing_mutes(state);
+    }
+
     fn activate(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
@@ -187,6 +193,26 @@ impl Vst3Plugin for OrchestrationStage {
     const VST3_CLASS_ID: [u8; 16] = *b"OrchestraStageV1";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Spatial];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nice_plug_core::plugin::ParamValue;
+
+    #[test]
+    fn loading_a_state_goes_through_the_mute_migration() {
+        let mut state = PluginState {
+            version: "0.2.0".into(),
+            params: Default::default(),
+            fields: Default::default(),
+        };
+        OrchestrationStage::filter_state(&mut state);
+        assert!(matches!(
+            state.params.get("smute_1"),
+            Some(ParamValue::Bool(false))
+        ));
+    }
 }
 
 nice_export_clap!(OrchestrationStage);

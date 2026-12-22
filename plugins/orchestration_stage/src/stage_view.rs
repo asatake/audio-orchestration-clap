@@ -21,6 +21,8 @@ use stage_core::NUM_SOURCES;
 const SELECTION: Color32 = Color32::from_rgb(255, 246, 219);
 /// Base colours of the horn before shading, and the fixed colours of its inner surfaces.
 const HORN_OUTER: Color32 = Color32::from_rgb(255, 192, 100);
+/// What `HORN_OUTER` becomes on a muted source.
+const HORN_MUTED: Color32 = Color32::from_rgb(0x79, 0x87, 0x97);
 const HORN_THROAT: Color32 = Color32::from_rgb(208, 126, 50);
 const HORN_CAP: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x18);
 const HORN_INNER_CONE: Color32 = Color32::from_rgb(147, 79, 30);
@@ -33,6 +35,8 @@ const LISTENER_RING: Color32 = Color32::from_rgb(94, 224, 216);
 const LISTENER_MARK: Color32 = Color32::from_rgb(94, 224, 216);
 const LISTENER_INNER: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x55);
 const LISTENER_NAME: Color32 = Color32::from_rgb(0xd6, 0xda, 0xe0);
+/// Space for the `M` left of the number in a muted source's number box.
+const MUTE_COLUMN_W: f32 = 14.;
 const BADGE_STEREO: Color32 = Color32::from_rgb(32, 65, 72);
 const BADGE_STEREO_TEXT: Color32 = Color32::from_rgb(150, 248, 240);
 const BADGE_BINAURAL: Color32 = Color32::from_rgb(92, 72, 166);
@@ -482,8 +486,8 @@ impl StageView {
         }
     }
 
-    /// Enables the lowest disabled source and places it near (0, 4), clear of other sources and
-    /// enabled Listeners.
+    /// Enables the lowest disabled source, unmuted, and places it near (0, 4), clear of other
+    /// sources and enabled Listeners.
     pub fn add_source(&mut self, setter: &ParamSetter, params: &StageParams) {
         let Some(i) = (0..params.sources.len()).find(|&i| !params.sources[i].on.value()) else {
             return;
@@ -500,6 +504,12 @@ impl StageView {
         let grid = params.snap_enabled().then(|| params.grid_spacing());
         let (x, y) = geom::free_spot(&occupied, SOURCE_X_RANGE, SOURCE_Y_RANGE, grid);
         let s = &params.sources[i];
+        // Only when needed: a host recording automation would write a point for every gesture.
+        if s.mute.value() {
+            setter.begin_set_parameter(&s.mute);
+            setter.set_parameter(&s.mute, false);
+            setter.end_set_parameter(&s.mute);
+        }
         setter.begin_set_parameter(&s.x);
         setter.begin_set_parameter(&s.y);
         setter.begin_set_parameter(&s.z);
@@ -701,6 +711,10 @@ impl PaintCtx<'_> {
         MarkerStyle {
             selected: self.selected == Some(target),
             hovered: self.hovered() == Some(target),
+            muted: match target {
+                Target::Source(i) => self.params.sources[i].mute.value(),
+                Target::Listener(_) => false,
+            },
             glow_level: match target {
                 Target::Source(i) => self.glow[i],
                 Target::Listener(_) => 0.,
@@ -748,12 +762,24 @@ fn face_color(face: &PaintFace, selected: bool) -> Color32 {
     }
 }
 
+/// `color` of a sounding horn turned into the slate of a muted one, darker by the same steps so
+/// that the shading survives.
+fn slate(color: Color32) -> Color32 {
+    let luma =
+        |c: Color32| 0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b());
+    shaded(HORN_MUTED, luma(color) / luma(HORN_OUTER))
+}
+
 /// All faces as one mesh. One mesh because adjacent anti-aliased polygons would leave hairline
 /// seams between faces; a silhouette stroke then smooths the mesh's aliased edge.
-fn paint_faces(painter: &egui::Painter, faces: &[PaintFace], selected: bool) {
+fn paint_faces(
+    painter: &egui::Painter,
+    faces: &[PaintFace],
+    color_of: impl Fn(&PaintFace) -> Color32,
+) {
     let mut mesh = egui::epaint::Mesh::default();
     for face in faces {
-        let color = face_color(face, selected);
+        let color = color_of(face);
         let first = mesh.vertices.len() as u32;
         for &p in &face.points {
             mesh.colored_vertex(pos(p), color);
@@ -780,50 +806,74 @@ pub(crate) fn paint_horn(
     faces: &[PaintFace],
     mouth: &[Pos2],
     silhouette: &[Pos2],
-    selected: bool,
+    style: MarkerStyle,
     dashed: bool,
 ) {
-    paint_faces(painter, faces, selected);
+    let tone = |c: Color32| if style.muted { slate(c) } else { c };
+    let outline_painter = painter;
+    let mut body = painter.clone();
+    if style.muted {
+        body.multiply_opacity(marker::MUTED_OPACITY);
+    }
+    let painter = &body;
+    paint_faces(painter, faces, |f| tone(face_color(f, style.selected)));
+    let lip = Stroke::new(2., tone(HORN_LIP));
     // In Top the entire ring projects onto one segment. Stroking a closed,
     // collinear path can produce very long joins at the two ends.
     if mouth.len() == 2 {
-        painter.line_segment([mouth[0], mouth[1]], Stroke::new(2., HORN_LIP));
+        painter.line_segment([mouth[0], mouth[1]], lip);
     } else if mouth.len() > 2 {
-        painter.add(egui::Shape::closed_line(
-            mouth.to_vec(),
-            Stroke::new(2.0, HORN_LIP),
-        ));
+        painter.add(egui::Shape::closed_line(mouth.to_vec(), lip));
     }
     paint_silhouette(painter, silhouette, dashed);
-    if selected {
-        paint_outline(painter, silhouette, Stroke::new(1.6, SELECTION), dashed);
+    if style.selected {
+        let color = if style.muted { SOURCE } else { SELECTION };
+        paint_outline(outline_painter, silhouette, Stroke::new(1.6, color), dashed);
     }
 }
 
-/// Boxed source number centred on `anchor`; returns its rectangle.
+/// Boxed source number centred on `anchor`, `M 02` in slate when muted; returns its rectangle.
 pub(crate) fn paint_number_badge(
     painter: &egui::Painter,
     anchor: Pos2,
     number: usize,
     font: f32,
     background: Color32,
-    selected: bool,
+    style: MarkerStyle,
 ) -> Rect {
-    let text_color = if selected { CANVAS_EDGE } else { HORN_NUMBER };
-    let background = if selected { SOURCE } else { background };
+    let (text_color, background, stroke) = if style.muted {
+        let look = marker::muted_look(style);
+        let stroke = if style.selected {
+            Stroke::new(1.5, SOURCE)
+        } else {
+            Stroke::new(1., look.edge)
+        };
+        (look.ink, look.fill, stroke)
+    } else if style.selected {
+        (CANVAS_EDGE, SOURCE, Stroke::new(1.5, SOURCE))
+    } else {
+        (HORN_NUMBER, background, Stroke::new(1., HORN_NUMBER_STROKE))
+    };
+    let mute_w = if style.muted { MUTE_COLUMN_W } else { 0. };
     let galley = painter.layout_no_wrap(
         format!("{number:02}"),
         FontId::monospace(font.max(13.)),
         text_color,
     );
-    let rect = Rect::from_center_size(anchor, galley.size() + Vec2::new(10.0, 5.0));
-    let stroke = if selected {
-        Stroke::new(1.5, SOURCE)
-    } else {
-        Stroke::new(1.0, HORN_NUMBER_STROKE)
-    };
+    let rect = Rect::from_center_size(anchor, galley.size() + Vec2::new(10.0 + mute_w, 5.0));
     painter.rect(rect, 4.0, background, stroke, egui::StrokeKind::Inside);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    let number_at = rect.center() + Vec2::new(mute_w * 0.5, 0.) - galley.size() * 0.5;
+    painter.galley(number_at, galley, text_color);
+    if style.muted {
+        let divider = rect.left() + mute_w + 1.;
+        painter.vline(
+            divider,
+            rect.top() + 4.0..=rect.bottom() - 4.0,
+            Stroke::new(1., marker::tint(text_color, 80)),
+        );
+        let glyph = Pos2::new((rect.left() + divider) * 0.5 + 0.5, rect.center().y);
+        marker::paint_mute_glyph(painter, glyph, text_color);
+    }
     rect
 }
 
@@ -855,7 +905,7 @@ pub(crate) fn paint_listener_solid(
             PathStroke::NONE,
         ));
     }
-    paint_faces(painter, faces, selected);
+    paint_faces(painter, faces, |f| face_color(f, selected));
     paint_silhouette(painter, silhouette, dashed);
 }
 
@@ -906,7 +956,14 @@ fn world_bounds(tf: &Transform, rect: Rect) -> (Pt, Pt) {
 }
 
 fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
-    let fan = |x: f32, y: f32, heading_deg: f32, color: Color32, target: Target| {
+    let fan = |x: f32, y: f32, heading_deg: f32, target: Target| {
+        let (color, muted) = match target {
+            Target::Source(i) => {
+                let muted = ctx.params.sources[i].mute.value();
+                (marker::source_color(muted), muted)
+            }
+            Target::Listener(_) => (LISTENER, false),
+        };
         let active = ctx.selected == Some(target);
         marker::paint_yaw_fan(
             painter,
@@ -916,6 +973,7 @@ fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
                 heading_deg,
                 color,
                 active,
+                muted,
                 dim: marker::dim_for(crowded, active),
             },
         );
@@ -926,14 +984,13 @@ fn paint_fans(painter: &egui::Painter, ctx: &PaintCtx, crowded: bool) {
                 s.x,
                 s.y,
                 marker::source_heading(s.yaw_deg),
-                SOURCE,
                 Target::Source(i),
             );
         }
     }
     for (k, m) in ctx.listeners.iter().enumerate() {
         if let Some(m) = m {
-            fan(m.x, m.y, m.yaw_deg, LISTENER, Target::Listener(k));
+            fan(m.x, m.y, m.yaw_deg, Target::Listener(k));
         }
     }
 }

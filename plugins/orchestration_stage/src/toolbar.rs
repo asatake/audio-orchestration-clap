@@ -30,8 +30,8 @@ const FOOTER_FONT: f32 = 13.;
 const FOOTER_TITLE_FONT: f32 = 15.;
 const FOOTER_CELL_H: f32 = 30.;
 
-const GROUP_FILL: Color32 = Color32::from_rgb(0x12, 0x17, 0x1f);
-const HOVER_FILL: Color32 = Color32::from_rgb(0x2a, 0x35, 0x45);
+pub const GROUP_FILL: Color32 = Color32::from_rgb(0x12, 0x17, 0x1f);
+pub const HOVER_FILL: Color32 = Color32::from_rgb(0x2a, 0x35, 0x45);
 const PRESSED_FILL: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x16);
 const SELECTED_FILL: Color32 = Color32::from_rgb(0x1f, 0x4a, 0x4f);
 const DISABLED_TEXT: Color32 = Color32::from_rgb(0x4d, 0x5b, 0x6c);

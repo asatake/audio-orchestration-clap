@@ -4,6 +4,7 @@
 use super::{param_addr, DirectContext, Gestures};
 use crate::camera::Projection;
 use crate::editor::{StageApp, EDITOR_SIZE};
+use crate::mute_bar::{mute_bar, CELL_RECTS};
 use crate::params::{StageParams, ViewMode};
 use crate::stage_geom::{self as geom, Handle, Shape, Target};
 use crate::stage_view::scene_slots;
@@ -366,6 +367,116 @@ fn footer_dir_double_click_resets_to_default() {
     assert_eq!(dir.value(), 0.0);
     assert_eq!(r.gestures(dir), ONE_PAIR);
     r.assert_balanced();
+}
+
+fn mute_button(source: usize) -> Option<Pos2> {
+    CELL_RECTS.with(|c| {
+        let cells = c.borrow();
+        let cell = cells.iter().find(|(i, _)| *i == source);
+        cell.map(|(_, rect)| rect.center())
+    })
+}
+
+#[test]
+fn a_mute_button_toggles_its_source_and_keeps_the_selection() {
+    for mode in [ViewMode::Top, ViewMode::ThreeD] {
+        let mut r = Rig::new();
+        r.params.set_view_mode(mode);
+        r.set_on(&r.params.sources[4].on, true);
+        r.app.view.selected = Some(Target::Source(0));
+        r.idle(2);
+        r.reset_gestures();
+        let at = mute_button(4).expect("an enabled source has a mute button");
+        let params = r.params.clone();
+        let mute = &params.sources[4].mute;
+
+        r.click(at);
+        assert!(mute.value());
+        assert_eq!(r.bool_gestures(mute), ONE_PAIR);
+        assert_eq!(r.touched(), 1);
+        assert_eq!(r.app.view.selected, Some(Target::Source(0)));
+
+        r.click(at);
+        assert!(!mute.value());
+        assert_eq!(r.touched(), 1);
+        r.assert_balanced();
+    }
+}
+
+#[test]
+fn a_mute_bar_too_narrow_for_its_buttons_scrolls() {
+    let host = Arc::new(DirectContext::default());
+    let gui = GuiContext::new(host);
+    let params = StageParams::default();
+    for s in &params.sources {
+        gui.param_setter().set_parameter(&s.on, true);
+    }
+    let bar = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 40.0));
+    let ctx = egui::Context::default();
+    let frame = |n: usize, events: Vec<Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(bar),
+            time: Some(n as f64 / 60.0),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+            mute_bar(&mut ui, &gui.param_setter(), &params, None);
+        });
+        out.textures_delta.clear();
+        CELL_RECTS.with(|c| c.borrow().last().expect("32 buttons").1)
+    };
+    frame(0, vec![Event::PointerMoved(bar.center())]);
+    assert!(frame(1, Vec::new()).left() > bar.right());
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, -2000.0),
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    frame(2, vec![wheel]);
+    for n in 3..60 {
+        frame(n, Vec::new());
+    }
+    let last = frame(60, Vec::new());
+    assert!(last.right() <= bar.right() + 0.5, "{last:?}");
+}
+
+#[test]
+fn only_enabled_sources_have_a_mute_button() {
+    let mut r = Rig::new();
+    r.set_on(&r.params.sources[4].on, true);
+    r.idle(2);
+    let shown: Vec<usize> = CELL_RECTS.with(|c| c.borrow().iter().map(|(i, _)| *i).collect());
+    assert_eq!(shown, [0, 4]);
+}
+
+#[test]
+fn a_source_added_again_is_not_muted() {
+    let mut r = Rig::new();
+    let params = r.params.clone();
+    let s = &params.sources[1];
+    r.set_on(&s.mute, true);
+    r.reset_gestures();
+    r.app.view.add_source(&r.gui.param_setter(), &params);
+
+    assert!(s.on.value());
+    assert!(!s.mute.value());
+    r.assert_balanced();
+}
+
+#[test]
+fn adding_an_unmuted_source_sends_no_mute_gesture() {
+    let mut r = Rig::new();
+    let params = r.params.clone();
+    r.reset_gestures();
+    r.app.view.add_source(&r.gui.param_setter(), &params);
+
+    let s = &params.sources[1];
+    assert_eq!(r.bool_gestures(&s.on), ONE_PAIR);
+    assert_eq!(r.bool_gestures(&s.mute), Gestures::default());
 }
 
 #[test]

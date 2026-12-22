@@ -1,6 +1,8 @@
 use crate::marker::{CANVAS_EDGE, TOOLBAR_BG};
 use crate::meter::{GlowSmoother, SourceMeters};
+use crate::mute_bar::{mute_bar, MUTE_BAR_H};
 use crate::params::{StageParams, ViewMode};
+use crate::stage_geom::Target;
 use crate::stage_view::StageView;
 use crate::toolbar::{end_dir_gesture, footer, toolbar, DirGesture};
 use egui::{vec2, Ui};
@@ -87,15 +89,15 @@ fn frame_dt(last: Option<Instant>, now: Instant) -> f32 {
 const HEADER_H: f32 = 56.;
 const FOOTER_H: f32 = 44.;
 
-/// The stage canvas inside the editor area `r`, between header and footer.
+/// The stage canvas inside the editor area `r`, between header and mute bar.
 fn canvas_rect(r: egui::Rect) -> egui::Rect {
     let mut canvas = r;
     canvas.min.y += HEADER_H;
-    canvas.max.y -= FOOTER_H;
+    canvas.max.y -= MUTE_BAR_H + FOOTER_H;
     canvas
 }
 
-fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
+fn layout(ui: &mut Ui) -> (Ui, Ui, Ui, Ui) {
     let r = ui.available_rect_before_wrap();
     ui.painter().rect_filled(r, 0., TOOLBAR_BG);
     let canvas = canvas_rect(r);
@@ -110,12 +112,13 @@ fn layout(ui: &mut Ui) -> (Ui, Ui, Ui) {
         )
     };
     let header = row(ui, r.top(), HEADER_H);
-    let footer = row(ui, canvas.bottom(), FOOTER_H);
+    let mute_row = row(ui, canvas.bottom(), MUTE_BAR_H);
+    let footer = row(ui, canvas.bottom() + MUTE_BAR_H, FOOTER_H);
     let mut stage = ui.new_child(egui::UiBuilder::new().max_rect(canvas));
     stage.set_clip_rect(ui.clip_rect().intersect(canvas));
     stage.visuals_mut().panel_fill = CANVAS_EDGE;
     ui.advance_cursor_after_rect(r);
-    (header, stage, footer)
+    (header, stage, mute_row, footer)
 }
 impl NiceEguiApp for StageApp {
     fn build(
@@ -142,8 +145,8 @@ impl NiceEguiApp for StageApp {
         let dt = frame_dt(self.last_frame, now);
         self.last_frame = Some(now);
         let peaks = std::array::from_fn(|i| self.meters.take(i));
-        let enabled = std::array::from_fn(|i| self.params.sources[i].on.value());
-        self.glow.step(dt, &peaks, &enabled);
+        let audible = std::array::from_fn(|i| self.params.sources[i].is_audible());
+        self.glow.step(dt, &peaks, &audible);
         self.view.glow = *self.glow.levels();
         // The audio thread only wakes the editor while there is signal; the fade-out after it
         // stops needs frames too.
@@ -187,7 +190,7 @@ impl StageApp {
     }
 
     pub(crate) fn draw(&mut self, ui: &mut Ui, setter: &ParamSetter) {
-        let (mut header, mut stage, mut footer_ui) = layout(ui);
+        let (mut header, mut stage, mut mute_row, mut footer_ui) = layout(ui);
         let actions = toolbar(&mut header, &self.params);
         debug_assert!(
             actions.spans.0 <= actions.spans.1,
@@ -216,6 +219,11 @@ impl StageApp {
             ViewMode::Top => self.view.show(&mut stage, setter, &self.params),
             ViewMode::ThreeD => self.view.show_3d(&mut stage, setter, &self.params),
         }
+        let selected = match self.view.selected {
+            Some(Target::Source(i)) => Some(i),
+            _ => None,
+        };
+        mute_bar(&mut mute_row, setter, &self.params, selected);
         footer(
             &mut footer_ui,
             setter,

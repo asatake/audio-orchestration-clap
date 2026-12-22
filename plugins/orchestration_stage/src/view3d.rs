@@ -3,6 +3,7 @@
 
 mod field;
 use crate::camera::{Camera, Projection};
+use crate::marker::MarkerStyle;
 use crate::params::{
     StageParams, ViewMode, LISTENER_X_RANGE, LISTENER_Y_RANGE, SOURCE_X_RANGE, SOURCE_Y_RANGE,
 };
@@ -300,6 +301,7 @@ impl StageView {
                 height_target,
                 hovered: hover.map(Hit3d::target),
                 background: ui.visuals().panel_fill,
+                muted: std::array::from_fn(|i| params.sources[i].mute.value()),
                 glow: self.glow,
             },
         );
@@ -314,6 +316,7 @@ struct SceneState {
     hovered: Option<Target>,
     /// Canvas colour, used to hide the grid behind rings and number badges.
     background: Color32,
+    muted: [bool; NUM_SOURCES],
     /// Smoothed glow level of each source marker; the solid view does not show it.
     glow: [f32; NUM_SOURCES],
 }
@@ -330,6 +333,7 @@ fn paint_scene(
         height_target,
         hovered,
         background,
+        muted,
         glow: _,
     } = *state;
     paint_grid(painter, proj, params);
@@ -354,7 +358,14 @@ fn paint_scene(
         let is_selected = selected == Some(item.target);
         let font = label_font_size(proj, item.depth);
         let label_bottom = match item.target {
-            Target::Source(i) => paint_source(painter, item, i, font, background, is_selected),
+            Target::Source(i) => {
+                let style = MarkerStyle {
+                    selected: is_selected,
+                    muted: muted[i],
+                    ..MarkerStyle::default()
+                };
+                paint_source(painter, item, i, font, background, style)
+            }
             Target::Listener(k) => {
                 // The badge is laid out for the fixed name line height, so the name must not grow.
                 let font = font.min(geom::LISTENER_NAME_FONT);
@@ -388,17 +399,17 @@ fn paint_source(
     index: usize,
     font: f32,
     background: Color32,
-    selected: bool,
+    style: MarkerStyle,
 ) -> f32 {
     paint_horn(
         painter,
         &item.faces,
         &screen_points(&item.mouth),
         &screen_points(&item.body),
-        selected,
+        style,
         item.z < 0.0,
     );
-    if selected {
+    if style.selected {
         if let Some((l, r)) = item.letters_at {
             paint_letter(painter, pos(l), "L");
             paint_letter(painter, pos(r), "R");
@@ -408,7 +419,7 @@ fn paint_source(
     match item.number_at {
         Some(anchor) => {
             let badge =
-                paint_number_badge(painter, pos(anchor), index + 1, font, background, selected);
+                paint_number_badge(painter, pos(anchor), index + 1, font, background, style);
             body_bottom.max(badge.bottom())
         }
         None => body_bottom,

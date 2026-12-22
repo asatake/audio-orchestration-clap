@@ -1,6 +1,7 @@
 use crate::camera::Camera;
 use crate::stage_geom::{grid_spacing, DEFAULT_GRID_INDEX};
 use nice_plug::prelude::*;
+use nice_plug_core::plugin::{ParamValue, PluginState};
 use stage_core::{Listener, Scene, Source, NUM_LISTENERS, NUM_SOURCES};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
@@ -43,6 +44,8 @@ fn default_source_position(slot: usize) -> (f32, f32) {
 pub struct SourceParams {
     #[id = "son"]
     pub on: BoolParam,
+    #[id = "smute"]
+    pub mute: BoolParam,
     #[id = "sx"]
     pub x: FloatParam,
     #[id = "sy"]
@@ -66,6 +69,7 @@ impl SourceParams {
         let (x, y) = default_source_position(slot);
         Self {
             on: BoolParam::new("On", slot == 0),
+            mute: BoolParam::new("Mute", false),
             x: FloatParam::new("X", x, linear(SOURCE_X_RANGE))
                 .with_unit(" m")
                 .with_step_size(0.01),
@@ -94,9 +98,16 @@ impl SourceParams {
         }
     }
 
+    /// Enabled and not muted.
+    pub fn is_audible(&self) -> bool {
+        self.on.value() && !self.mute.value()
+    }
+
+    /// The renderer has no notion of mute: a muted source is off to it, which gives mute the
+    /// same click-free fade as disabling the source.
     pub fn to_source(&self) -> Source {
         Source {
-            on: self.on.value(),
+            on: self.is_audible(),
             x: self.x.value(),
             y: self.y.value(),
             z: self.z.value(),
@@ -194,6 +205,18 @@ pub struct StageParams {
     pub camera: Arc<RwLock<Camera>>,
 }
 
+/// Unmutes the sources that `state` says nothing about. Loading a state only touches the
+/// parameters it contains, so one saved before mute existed would leave the instance's current
+/// mutes on and the preset partly silent.
+pub fn fill_missing_mutes(state: &mut PluginState) {
+    for n in 1..=NUM_SOURCES {
+        state
+            .params
+            .entry(format!("smute_{n}"))
+            .or_insert(ParamValue::Bool(false));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
     #[default]
@@ -278,6 +301,71 @@ mod tests {
         assert_eq!(p.view_mode(), ViewMode::ThreeD);
         p.view_mode.store(200, Ordering::Relaxed);
         assert_eq!(p.view_mode(), ViewMode::Top);
+    }
+
+    #[test]
+    fn a_source_sounds_only_when_enabled_and_not_muted() {
+        for (on, mute, audible) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let mut p = StageParams::default();
+            p.sources[0].on = BoolParam::new("On", on);
+            p.sources[0].mute = BoolParam::new("Mute", mute);
+            assert_eq!(p.to_scene().sources[0].on, audible, "on {on}, mute {mute}");
+        }
+    }
+
+    fn state_with(params: &[(&str, ParamValue)]) -> PluginState {
+        PluginState {
+            version: String::new(),
+            params: params
+                .iter()
+                .map(|(id, v)| (id.to_string(), v.clone()))
+                .collect(),
+            fields: Default::default(),
+        }
+    }
+
+    fn is_bool(state: &PluginState, id: &str, expected: bool) -> bool {
+        matches!(state.params.get(id), Some(ParamValue::Bool(v)) if *v == expected)
+    }
+
+    #[test]
+    fn a_state_without_mutes_unmutes_every_source() {
+        let mut state = state_with(&[("son_1", ParamValue::Bool(true))]);
+        fill_missing_mutes(&mut state);
+        let mutes: Vec<String> = StageParams::default()
+            .param_map()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .filter(|id| id.starts_with("smute"))
+            .collect();
+        assert_eq!(mutes.len(), NUM_SOURCES);
+        for id in &mutes {
+            assert!(is_bool(&state, id, false), "{id}");
+        }
+        assert!(is_bool(&state, "son_1", true));
+        assert_eq!(state.params.len(), NUM_SOURCES + 1);
+    }
+
+    #[test]
+    fn saved_mutes_are_kept() {
+        let mut state = state_with(&[
+            ("smute_3", ParamValue::Bool(true)),
+            ("smute_4", ParamValue::Bool(false)),
+        ]);
+        fill_missing_mutes(&mut state);
+        assert!(is_bool(&state, "smute_3", true));
+        assert!(is_bool(&state, "smute_4", false));
+    }
+
+    #[test]
+    fn no_source_starts_muted() {
+        let p = StageParams::default();
+        assert!(p.sources.iter().all(|s| !s.mute.value()));
     }
 
     #[test]

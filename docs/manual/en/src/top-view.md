@@ -6,6 +6,7 @@
 - Listeners are cyan discs with a headphone icon. The badge below shows the number and mode, such as `L1 · ST` or `L2 · BI`. When the view is crowded the badge shrinks to `L2`; the selected one always keeps the full badge.
 - The faint fan on a disc shows the facing direction (not range or gain).
 - The glow around a source is its input level after its `Gain` (−60 to 0 dB).
+- A muted source is grey and translucent with an `M` at the top of its disc, and it does not glow. Mute and unmute sources in the [mute list](screen.md#mute-list-mute) below the canvas.
 - Distance rings are drawn every 2 m around the stage origin, labelled 4 / 8 / 12 / 16 m. They are not centred on a Listener.
 - The selected source shows a thin orange directivity outline. It is a circle at 0 % and pinches towards the back as `Directivity` rises.
 - Snap dots appear when `Snap` is on.

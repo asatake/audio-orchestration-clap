@@ -381,6 +381,7 @@ fn sample_scene(
             set_f(setter, &s.yaw, yaw);
         }
         set_f(setter, &params.sources[1].directivity, 0.75);
+        set_b(setter, &params.sources[2].mute, true);
         let l = &params.listeners;
         set_b(setter, &l[0].on, true);
         set_f(setter, &l[0].x, 0.0);

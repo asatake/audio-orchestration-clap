@@ -16,6 +16,7 @@ If the quarantine attribute is still set, the scan fails and the plug-in is neve
 ## There is no sound
 
 - Is the source enabled (the `Sources` count, or `On`)?
+- Is the source muted (an `M` next to its number)?
 - Is the source track routed to the right `Src n`?
 - Is the Listener enabled?
 - Is the source far away? Beyond 8 m it gets quieter with distance.

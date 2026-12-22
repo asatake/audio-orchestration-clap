@@ -1,6 +1,13 @@
 # Using it in a DAW
 
-The verified host is Fender Studio Pro, on both macOS and Windows.
+The plug-in has been verified in these hosts:
+
+| Host | Format |
+| --- | --- |
+| Fender Studio Pro 8 (macOS and Windows) | CLAP / VST3 |
+| Studio One 6 Artist | VST3 |
+
+Studio One 6 does not support CLAP, so use the VST3 build there.
 
 ## Setting up tracks
 

@@ -15,6 +15,8 @@ use std::f32::consts::{PI, TAU};
 pub const CANVAS_EDGE: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x16);
 pub const CANVAS_CENTRE: Color32 = Color32::from_rgb(0x1f, 0x30, 0x41);
 pub const SOURCE: Color32 = Color32::from_rgb(0xff, 0xc0, 0x64);
+/// Replaces `SOURCE` on a muted source; selection stays amber.
+const SOURCE_MUTED: Color32 = Color32::from_rgb(0x89, 0x96, 0xa6);
 pub const LISTENER: Color32 = Color32::from_rgb(0x5e, 0xe0, 0xd8);
 pub const TOOLBAR_BG: Color32 = Color32::from_rgb(0x19, 0x1f, 0x29);
 pub const BORDER: Color32 = Color32::from_rgb(0x35, 0x42, 0x53);
@@ -71,6 +73,12 @@ const ANCHOR_DOT: f32 = 1.8;
 const NUMBER_FONT_RATIO: f32 = 0.93;
 const BADGE_FONT: f32 = 13.;
 const BADGE_CORNER: f32 = 5.;
+/// Side of the `M` glyph's box, and the gap it cuts into a muted marker's rim.
+const MUTE_GLYPH: f32 = 7.;
+const MUTE_GLYPH_STROKE: f32 = 1.4;
+/// Opacity of a muted source's body; its selection ring stays opaque.
+pub const MUTED_OPACITY: f32 = 0.6;
+const MUTE_NOTCH: Vec2 = vec2(12., 10.);
 const HEADBAND_RATIO: f32 = 0.48;
 const CUP_OFFSET: Vec2 = vec2(0.4, 0.19);
 const CUP_SIZE: Vec2 = vec2(0.25, 0.47);
@@ -119,7 +127,16 @@ impl WorldMap for Projection {
 pub struct MarkerStyle {
     pub selected: bool,
     pub hovered: bool,
+    pub muted: bool,
     pub glow_level: f32,
+}
+
+pub fn source_color(muted: bool) -> Color32 {
+    if muted {
+        SOURCE_MUTED
+    } else {
+        SOURCE
+    }
 }
 
 /// Soft bell that reaches 0 at `t = 1` with zero slope, so the edge of a gradient never shows.
@@ -343,6 +360,8 @@ pub struct Fan {
     pub heading_deg: f32,
     pub color: Color32,
     pub active: bool,
+    /// Recedes behind the fans of sources that sound.
+    pub muted: bool,
     /// Scales the alpha; below 1 when the scene is crowded.
     pub dim: f32,
 }
@@ -364,7 +383,13 @@ pub fn dim_for(crowded: bool, active: bool) -> f32 {
 pub fn paint_yaw_fan(p: &Painter, map: &dyn WorldMap, fan: &Fan) {
     let extent = fan_extent_m(map, fan.origin);
     let cols = FAN_COLS + 1;
-    let peak = if fan.active { 140. } else { 83. } * fan.dim;
+    let (peak, rim_alpha) = match (fan.muted, fan.active) {
+        (false, true) => (140., 175.),
+        (false, false) => (83., 92.),
+        (true, true) => (48., 100.),
+        (true, false) => (32., 72.),
+    };
+    let peak = peak * fan.dim;
     let mut mesh = Mesh::default();
     let mut ok = vec![true; (FAN_ROWS + 1) * cols];
     let mut rim: Vec<Option<Pos2>> = Vec::new();
@@ -401,10 +426,7 @@ pub fn paint_yaw_fan(p: &Painter, map: &dyn WorldMap, fan: &Fan) {
         }
     }
     p.add(egui::Shape::mesh(mesh));
-    let stroke = Stroke::new(
-        1.2,
-        fade(fan.color, if fan.active { 175. } else { 92. } * fan.dim),
-    );
+    let stroke = Stroke::new(1.2, fade(fan.color, rim_alpha * fan.dim));
     let mut run = Vec::new();
     for q in rim {
         match q {
@@ -460,9 +482,83 @@ fn paint_disc(p: &Painter, c: Pos2, r: f32, color: Color32, style: MarkerStyle) 
     );
 }
 
-/// Source marker: numbered disc, filled when selected, ringed when selected or hovered.
-/// `paint_underlay` goes first.
+/// Colours of a muted source's marker or number box: a slate body that lights up a little with
+/// hover and selection but never turns amber, which stands for a source that sounds.
+#[derive(Clone, Copy, Debug)]
+pub struct MutedLook {
+    pub fill: Color32,
+    pub edge: Color32,
+    pub ink: Color32,
+}
+
+pub fn muted_look(style: MarkerStyle) -> MutedLook {
+    if style.selected {
+        MutedLook {
+            fill: Color32::from_rgb(0x39, 0x46, 0x55),
+            edge: TEXT_MUTED,
+            ink: Color32::from_rgb(0xf0, 0xf4, 0xf8),
+        }
+    } else if style.hovered {
+        MutedLook {
+            fill: Color32::from_rgb(0x22, 0x2d, 0x3a),
+            edge: SOURCE_MUTED,
+            ink: Color32::from_rgb(0xdb, 0xe3, 0xec),
+        }
+    } else {
+        MutedLook {
+            fill: MARKER_FILL,
+            edge: SOURCE_MUTED,
+            ink: Color32::from_rgb(0xc1, 0xcb, 0xd6),
+        }
+    }
+}
+
+/// The `M` of a muted source, drawn as strokes: at this size a font glyph turns to mush. It
+/// keeps mute from resting on colour alone.
+pub fn paint_mute_glyph(p: &Painter, c: Pos2, color: Color32) {
+    let h = MUTE_GLYPH * 0.5;
+    let points = [(-h, h), (-h, -h), (0., h * 0.4), (h, -h), (h, h)];
+    p.add(egui::Shape::line(
+        points.map(|(x, y)| c + vec2(x, y)).to_vec(),
+        Stroke::new(MUTE_GLYPH_STROKE, color),
+    ));
+}
+
+fn paint_muted_source(p: &Painter, c: Pos2, r: f32, number: usize, style: MarkerStyle) {
+    let look = muted_look(style);
+    if style.selected || style.hovered {
+        let (width, alpha) = if style.selected {
+            (1.6, 230)
+        } else {
+            (1.2, 140)
+        };
+        p.circle_stroke(
+            c,
+            r + SELECTION_GAP,
+            Stroke::new(width, tint(SOURCE, alpha)),
+        );
+    }
+    let mut p = p.clone();
+    p.multiply_opacity(MUTED_OPACITY);
+    p.circle(c, r, look.fill, Stroke::new(RING_STROKE, look.edge));
+    let top = c - vec2(0., r - 1.);
+    p.rect_filled(Rect::from_center_size(top, MUTE_NOTCH), 2., look.fill);
+    paint_mute_glyph(&p, top, look.ink);
+    p.text(
+        c + vec2(0., 1.),
+        Align2::CENTER_CENTER,
+        format!("{number:02}"),
+        FontId::monospace(r * NUMBER_FONT_RATIO),
+        look.ink,
+    );
+}
+
+/// Source marker: numbered disc, filled when selected, ringed when selected or hovered. A muted
+/// one is slate with an `M` set into its rim. `paint_underlay` goes first.
 pub fn paint_source_marker(p: &Painter, c: Pos2, r: f32, number: usize, style: MarkerStyle) {
+    if style.muted {
+        return paint_muted_source(p, c, r, number, style);
+    }
     paint_disc(p, c, r, SOURCE, style);
     let fg = if style.selected { CANVAS_EDGE } else { SOURCE };
     p.text(
@@ -533,23 +629,40 @@ fn pos(p: geom::Pt) -> Pos2 {
     Pos2::new(p.0, p.1)
 }
 
-/// Thin lines from the marker to every handle, drawn below the marker so that they never cross
-/// its number. A pushed handle also gets a dot at the point it stands for, which the marker
-/// then hides when it lies inside it.
+/// Where a line from a marker's centre `c` towards `to` leaves its disc of radius `r`; `None`
+/// when `to` lies inside. Lines start there because a muted marker is translucent.
+pub fn leave_marker(c: Pos2, r: f32, to: Pos2) -> Option<Pos2> {
+    (c.distance(to) > r).then(|| c + (to - c).normalized() * r)
+}
+
+/// Thin lines from the marker to every handle. A pushed handle also gets a dot at the point it
+/// stands for, unless the marker covers that point.
 pub fn paint_source_guides(p: &Painter, h: &SourceHandles) {
     let stroke = Stroke::new(1., tint(SOURCE, GUIDE_ALPHA));
     let c = pos(h.centre);
+    let r = geom::MARKER_RADIUS;
+    let line_to = |end: Pos2| {
+        if let Some(start) = leave_marker(c, r, end) {
+            p.line_segment([start, end], stroke);
+        }
+    };
     for spot in &h.resize {
-        p.line_segment([c, pos(spot.pos)], stroke);
+        line_to(pos(spot.pos));
         if spot.pushed {
+            let anchor = pos(spot.anchor);
+            let end = pos(spot.pos);
+            let rim = leave_marker(c, r, end).unwrap_or(end);
+            let covered = leave_marker(c, r, anchor).is_none();
             p.line_segment(
-                [pos(spot.pos), pos(spot.anchor)],
+                [end, if covered { rim } else { anchor }],
                 Stroke::new(1., tint(SOURCE, LEADER_ALPHA)),
             );
-            p.circle_filled(pos(spot.anchor), ANCHOR_DOT, SOURCE);
+            if !covered {
+                p.circle_filled(anchor, ANCHOR_DOT, SOURCE);
+            }
         }
     }
-    p.line_segment([c, pos(h.rotate)], stroke);
+    line_to(pos(h.rotate));
 }
 
 fn paint_handle_square(p: &Painter, c: Pos2, hot: bool) {
@@ -620,6 +733,15 @@ mod tests {
         assert!(!is_crowded(&[]));
         assert!(!is_crowded(&[at(0.), at(CROWD_PX + 1.)]));
         assert!(is_crowded(&[at(0.), at(100.), at(CROWD_PX - 1.)]));
+    }
+
+    #[test]
+    fn lines_leave_a_marker_at_its_rim() {
+        let c = Pos2::new(10., 10.);
+        let end = Pos2::new(10., 40.);
+        assert_eq!(leave_marker(c, 17., end), Some(Pos2::new(10., 27.)));
+        assert_eq!(leave_marker(c, 17., Pos2::new(20., 10.)), None);
+        assert_eq!(leave_marker(c, 17., c), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ![The screen](img/sample_top.png)
 
-The screen has a header at the top, the canvas in the middle and a footer at the bottom.
+The screen has a header at the top, the canvas in the middle, the mute list below it and a footer at the bottom.
 
 ## Header
 
@@ -16,7 +16,7 @@ The screen has a header at the top, the canvas in the middle and a footer at the
 
 ### Sources `+` / `-`
 
-- `+`: Enables the lowest-numbered disabled source and selects it. It is placed on a free spot at least 1.5 m from the other sources and the Listeners, as close to (0, 4) as possible (snapped to the grid if `Snap` is on). Its height z and yaw are reset to 0; its width, depth, gain and directivity keep their previous values.
+- `+`: Enables the lowest-numbered disabled source and selects it. It is placed on a free spot at least 1.5 m from the other sources and the Listeners, as close to (0, 4) as possible (snapped to the grid if `Snap` is on). Its height z and yaw are reset to 0 and it is unmuted; its width, depth, gain and directivity keep their previous values.
 - `-`: Disables the selected source, or the highest-numbered source if none is selected. A disabled source keeps its settings.
 
 ### Listeners `+` / `-`
@@ -27,6 +27,14 @@ The screen has a header at the top, the canvas in the middle and a footer at the
 ## Canvas
 
 The area where you place sources and Listeners. See [Top view](top-view.md) and [3D view](view-3d.md) for the controls.
+
+## Mute list (`Mute`)
+
+The numbers of the enabled sources are listed here. Click a number to silence that source for every Listener; an `M` appears above the number. Click again to unmute it.
+
+- The selection does not change, so you can switch several sources in a row. The selected source's number has an orange frame.
+- You can still move and turn a muted source on the stage.
+- If the numbers do not fit the width, scroll to reach the rest.
 
 ## Footer
 
