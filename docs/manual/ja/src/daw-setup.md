@@ -1,6 +1,13 @@
 # DAW での使い方
 
-動作を確認しているホストは Fender Studio Pro（macOS・Windows）である。
+動作を確認しているホストは次のとおり。
+
+| ホスト | 形式 |
+| --- | --- |
+| Fender Studio Pro 8（macOS・Windows） | CLAP / VST3 |
+| Studio One 6 Artist | VST3 |
+
+Studio One 6 は CLAP に対応していないので、VST3 版を使う。
 
 ## トラックの作り方
 
