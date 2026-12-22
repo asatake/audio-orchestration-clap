@@ -9,6 +9,7 @@ All parameters can be automated from the host. They are organised in the groups 
 | Name | ID | Range | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `On` | `son_n` | on / off | on only for n = 1 | |
+| `Mute` | `smute_n` | on / off | off | While on, silent for every Listener |
 | `X` | `sx_n` | −16 to 16 m | see below | |
 | `Y` | `sy_n` | −16 to 16 m | see below | |
 | `Z` | `sz_n` | −16 to 16 m | 0 | Height |

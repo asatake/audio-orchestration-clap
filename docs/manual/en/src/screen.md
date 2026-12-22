@@ -16,7 +16,7 @@ The screen has a header at the top, the canvas in the middle and a footer at the
 
 ### Sources `+` / `-`
 
-- `+`: Enables the lowest-numbered disabled source and selects it. It is placed on a free spot at least 1.5 m from the other sources and the Listeners, as close to (0, 4) as possible (snapped to the grid if `Snap` is on). Its height z and yaw are reset to 0; its width, depth, gain and directivity keep their previous values.
+- `+`: Enables the lowest-numbered disabled source and selects it. It is placed on a free spot at least 1.5 m from the other sources and the Listeners, as close to (0, 4) as possible (snapped to the grid if `Snap` is on). Its height z and yaw are reset to 0 and it is unmuted; its width, depth, gain and directivity keep their previous values.
 - `-`: Disables the selected source, or the highest-numbered source if none is selected. A disabled source keeps its settings.
 
 ### Listeners `+` / `-`
@@ -33,6 +33,7 @@ The area where you place sources and Listeners. See [Top view](top-view.md) and 
 | Item | Description |
 | --- | --- |
 | `X` / `Y` / `Z` / `Yaw` | Position and facing of the selected object (read-only) |
+| `M` | Mutes or unmutes the source (shown only when a source is selected) |
 | `Dir` | The source's directivity (shown only when a source is selected) |
 | `-` / `%` / `+` | Zoom |
 | `Reset view` | Returns `Top` to 100 % and centres it; in `3D`, returns the camera to its default position |

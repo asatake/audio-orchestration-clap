@@ -43,6 +43,8 @@ fn default_source_position(slot: usize) -> (f32, f32) {
 pub struct SourceParams {
     #[id = "son"]
     pub on: BoolParam,
+    #[id = "smute"]
+    pub mute: BoolParam,
     #[id = "sx"]
     pub x: FloatParam,
     #[id = "sy"]
@@ -66,6 +68,7 @@ impl SourceParams {
         let (x, y) = default_source_position(slot);
         Self {
             on: BoolParam::new("On", slot == 0),
+            mute: BoolParam::new("Mute", false),
             x: FloatParam::new("X", x, linear(SOURCE_X_RANGE))
                 .with_unit(" m")
                 .with_step_size(0.01),
@@ -94,9 +97,16 @@ impl SourceParams {
         }
     }
 
+    /// Enabled and not muted.
+    pub fn is_audible(&self) -> bool {
+        self.on.value() && !self.mute.value()
+    }
+
+    /// The renderer has no notion of mute: a muted source is off to it, which gives mute the
+    /// same click-free fade as disabling the source.
     pub fn to_source(&self) -> Source {
         Source {
-            on: self.on.value(),
+            on: self.is_audible(),
             x: self.x.value(),
             y: self.y.value(),
             z: self.z.value(),
@@ -278,6 +288,27 @@ mod tests {
         assert_eq!(p.view_mode(), ViewMode::ThreeD);
         p.view_mode.store(200, Ordering::Relaxed);
         assert_eq!(p.view_mode(), ViewMode::Top);
+    }
+
+    #[test]
+    fn a_source_sounds_only_when_enabled_and_not_muted() {
+        for (on, mute, audible) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let mut p = StageParams::default();
+            p.sources[0].on = BoolParam::new("On", on);
+            p.sources[0].mute = BoolParam::new("Mute", mute);
+            assert_eq!(p.to_scene().sources[0].on, audible, "on {on}, mute {mute}");
+        }
+    }
+
+    #[test]
+    fn no_source_starts_muted() {
+        let p = StageParams::default();
+        assert!(p.sources.iter().all(|s| !s.mute.value()));
     }
 
     #[test]

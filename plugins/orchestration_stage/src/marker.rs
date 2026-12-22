@@ -15,6 +15,10 @@ use std::f32::consts::{PI, TAU};
 pub const CANVAS_EDGE: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x16);
 pub const CANVAS_CENTRE: Color32 = Color32::from_rgb(0x1f, 0x30, 0x41);
 pub const SOURCE: Color32 = Color32::from_rgb(0xff, 0xc0, 0x64);
+/// Replaces `SOURCE` on a muted source.
+pub const SOURCE_MUTED: Color32 = Color32::from_rgb(0x8b, 0x95, 0xa3);
+/// The mute mark and the mute button while it is on.
+pub const MUTE: Color32 = Color32::from_rgb(0xf0, 0x6a, 0x5e);
 pub const LISTENER: Color32 = Color32::from_rgb(0x5e, 0xe0, 0xd8);
 pub const TOOLBAR_BG: Color32 = Color32::from_rgb(0x19, 0x1f, 0x29);
 pub const BORDER: Color32 = Color32::from_rgb(0x35, 0x42, 0x53);
@@ -71,6 +75,8 @@ const ANCHOR_DOT: f32 = 1.8;
 const NUMBER_FONT_RATIO: f32 = 0.93;
 const BADGE_FONT: f32 = 13.;
 const BADGE_CORNER: f32 = 5.;
+const MUTE_MARK_RADIUS: f32 = 6.5;
+const MUTE_MARK_FONT: f32 = 10.;
 const HEADBAND_RATIO: f32 = 0.48;
 const CUP_OFFSET: Vec2 = vec2(0.4, 0.19);
 const CUP_SIZE: Vec2 = vec2(0.25, 0.47);
@@ -119,7 +125,16 @@ impl WorldMap for Projection {
 pub struct MarkerStyle {
     pub selected: bool,
     pub hovered: bool,
+    pub muted: bool,
     pub glow_level: f32,
+}
+
+pub fn source_color(muted: bool) -> Color32 {
+    if muted {
+        SOURCE_MUTED
+    } else {
+        SOURCE
+    }
 }
 
 /// Soft bell that reaches 0 at `t = 1` with zero slope, so the edge of a gradient never shows.
@@ -460,11 +475,24 @@ fn paint_disc(p: &Painter, c: Pos2, r: f32, color: Color32, style: MarkerStyle) 
     );
 }
 
-/// Source marker: numbered disc, filled when selected, ringed when selected or hovered.
-/// `paint_underlay` goes first.
+/// Small `M` disc that marks a muted source, so that mute does not rest on colour alone.
+pub fn paint_mute_mark(p: &Painter, c: Pos2) {
+    p.circle(c, MUTE_MARK_RADIUS, MUTE, Stroke::new(1.5, CANVAS_EDGE));
+    p.text(
+        c,
+        Align2::CENTER_CENTER,
+        "M",
+        FontId::proportional(MUTE_MARK_FONT),
+        CANVAS_EDGE,
+    );
+}
+
+/// Source marker: numbered disc, filled when selected, ringed when selected or hovered, grey
+/// with a mute mark when muted. `paint_underlay` goes first.
 pub fn paint_source_marker(p: &Painter, c: Pos2, r: f32, number: usize, style: MarkerStyle) {
-    paint_disc(p, c, r, SOURCE, style);
-    let fg = if style.selected { CANVAS_EDGE } else { SOURCE };
+    let color = source_color(style.muted);
+    paint_disc(p, c, r, color, style);
+    let fg = if style.selected { CANVAS_EDGE } else { color };
     p.text(
         c,
         Align2::CENTER_CENTER,
@@ -472,6 +500,9 @@ pub fn paint_source_marker(p: &Painter, c: Pos2, r: f32, number: usize, style: M
         FontId::monospace(r * NUMBER_FONT_RATIO),
         fg,
     );
+    if style.muted {
+        paint_mute_mark(p, c + Vec2::angled(-PI / 4.) * r);
+    }
 }
 
 /// Listener marker: headphone glyph on a disc, with its `L1 · ST` / `L2 · BI` badge in `badge`;

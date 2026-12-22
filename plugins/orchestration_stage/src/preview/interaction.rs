@@ -7,7 +7,7 @@ use crate::editor::{StageApp, EDITOR_SIZE};
 use crate::params::{StageParams, ViewMode};
 use crate::stage_geom::{self as geom, Handle, Shape, Target};
 use crate::stage_view::scene_slots;
-use crate::toolbar::DIR_RECT;
+use crate::toolbar::{DIR_RECT, MUTE_RECT};
 use egui::{
     pos2, vec2, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect,
     TouchPhase,
@@ -366,6 +366,76 @@ fn footer_dir_double_click_resets_to_default() {
     assert_eq!(dir.value(), 0.0);
     assert_eq!(r.gestures(dir), ONE_PAIR);
     r.assert_balanced();
+}
+
+fn mute_button() -> Option<Pos2> {
+    MUTE_RECT.with(|c| c.get()).map(|r| r.center())
+}
+
+#[test]
+fn footer_mute_button_toggles_only_the_selected_source() {
+    for mode in [ViewMode::Top, ViewMode::ThreeD] {
+        check_mute_button(mode);
+    }
+}
+
+fn check_mute_button(mode: ViewMode) {
+    let mut r = Rig::new();
+    r.params.set_view_mode(mode);
+    r.set_on(&r.params.sources[1].on, true);
+    r.app.view.selected = Some(Target::Source(1));
+    r.idle(2);
+    r.reset_gestures();
+    let at = mute_button().expect("a selected source has a mute button");
+    let params = r.params.clone();
+    let mute = &params.sources[1].mute;
+
+    r.click(at);
+    assert!(mute.value());
+    assert_eq!(r.bool_gestures(mute), ONE_PAIR);
+    assert_eq!(r.touched(), 1);
+    assert_eq!(r.app.view.selected, Some(Target::Source(1)));
+
+    r.click(at);
+    assert!(!mute.value());
+    assert_eq!(r.touched(), 1);
+    r.assert_balanced();
+}
+
+#[test]
+fn footer_has_no_mute_button_without_a_selected_source() {
+    let mut r = Rig::new();
+    for selected in [None, Some(Target::Listener(0))] {
+        r.app.view.selected = selected;
+        r.idle(2);
+        assert_eq!(mute_button(), None, "{selected:?}");
+    }
+}
+
+#[test]
+fn a_source_added_again_is_not_muted() {
+    let mut r = Rig::new();
+    let params = r.params.clone();
+    let s = &params.sources[1];
+    r.set_on(&s.mute, true);
+    r.reset_gestures();
+    r.app.view.add_source(&r.gui.param_setter(), &params);
+
+    assert!(s.on.value());
+    assert!(!s.mute.value());
+    r.assert_balanced();
+}
+
+#[test]
+fn adding_an_unmuted_source_sends_no_mute_gesture() {
+    let mut r = Rig::new();
+    let params = r.params.clone();
+    r.reset_gestures();
+    r.app.view.add_source(&r.gui.param_setter(), &params);
+
+    let s = &params.sources[1];
+    assert_eq!(r.bool_gestures(&s.on), ONE_PAIR);
+    assert_eq!(r.bool_gestures(&s.mute), Gestures::default());
 }
 
 #[test]

@@ -31,6 +31,7 @@ Choose the drawing style with `Field` / `Solid` in the footer.
 ![3D view (Solid)](img/sample_solid.png)
 
 - Sources are horns whose mouths point in the facing direction, with number boxes above them. The selected source shows `L` / `R` letters.
+- A muted source is grey, with a red `M` mark on its number box.
 - Listeners are tori (rings) with a `Listener k` name and an `ST` / `BI` badge.
 - The floor has a grid at the `Snap` spacing, plus shadows and stems.
 - Objects below z = 0 have a dashed outline.

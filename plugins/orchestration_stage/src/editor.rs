@@ -142,8 +142,8 @@ impl NiceEguiApp for StageApp {
         let dt = frame_dt(self.last_frame, now);
         self.last_frame = Some(now);
         let peaks = std::array::from_fn(|i| self.meters.take(i));
-        let enabled = std::array::from_fn(|i| self.params.sources[i].on.value());
-        self.glow.step(dt, &peaks, &enabled);
+        let audible = std::array::from_fn(|i| self.params.sources[i].is_audible());
+        self.glow.step(dt, &peaks, &audible);
         self.view.glow = *self.glow.levels();
         // The audio thread only wakes the editor while there is signal; the fade-out after it
         // stops needs frames too.

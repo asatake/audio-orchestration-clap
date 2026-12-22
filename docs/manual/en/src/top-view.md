@@ -6,6 +6,7 @@
 - Listeners are cyan discs with a headphone icon. The badge below shows the number and mode, such as `L1 · ST` or `L2 · BI`. When the view is crowded the badge shrinks to `L2`; the selected one always keeps the full badge.
 - The faint fan on a disc shows the facing direction (not range or gain).
 - The glow around a source is its input level after its `Gain` (−60 to 0 dB).
+- A muted source is grey with a red `M` mark at its upper right, and it does not glow.
 - Distance rings are drawn every 2 m around the stage origin, labelled 4 / 8 / 12 / 16 m. They are not centred on a Listener.
 - The selected source shows a thin orange directivity outline. It is a circle at 0 % and pinches towards the back as `Directivity` rises.
 - Snap dots appear when `Snap` is on.
@@ -32,6 +33,10 @@
 - When the editor opens, the view frames the whole scene automatically (up to 220 %).
 - There are no keyboard shortcuts.
 - Every drag is one undo step and one automation gesture in the host.
+
+## Mute (`M`)
+
+Select a source and click `M` in the footer to silence it for every Listener; click again to unmute it. You can still move and turn a muted source.
 
 ## Directivity (`Dir`)
 

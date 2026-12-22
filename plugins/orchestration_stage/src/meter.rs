@@ -56,7 +56,7 @@ fn peak_of(channel: &[f32], samples: usize) -> f32 {
         .fold(0.0, |m, s| m.max(s.abs()))
 }
 
-/// Records each enabled source's input peak times its linear gain. Taken before distance,
+/// Records each audible source's input peak times its linear gain. Taken before distance,
 /// listener rendering and master gain. Returns whether any source had signal, so the caller can
 /// wake the editor.
 pub fn block_peaks(
@@ -111,14 +111,15 @@ impl GlowSmoother {
         &self.levels
     }
 
-    /// Advances by `dt` seconds toward the levels of `peaks`; disabled sources go dark at once.
-    pub fn step(&mut self, dt: f32, peaks: &[f32; NUM_SOURCES], enabled: &[bool; NUM_SOURCES]) {
+    /// Advances by `dt` seconds toward the levels of `peaks`; sources not in `audible` go dark
+    /// at once.
+    pub fn step(&mut self, dt: f32, peaks: &[f32; NUM_SOURCES], audible: &[bool; NUM_SOURCES]) {
         let dt = if dt.is_finite() {
             dt.clamp(0.0, MAX_DT_S)
         } else {
             0.0
         };
-        for ((level, &peak), &on) in self.levels.iter_mut().zip(peaks).zip(enabled) {
+        for ((level, &peak), &on) in self.levels.iter_mut().zip(peaks).zip(audible) {
             if !on {
                 *level = 0.0;
                 continue;

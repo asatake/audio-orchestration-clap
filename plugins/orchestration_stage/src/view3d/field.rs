@@ -4,7 +4,7 @@
 
 use super::{Scene, SceneState, Slots};
 use crate::camera::Projection;
-use crate::marker::{self, Fan, MarkerStyle, LISTENER, SOURCE};
+use crate::marker::{self, Fan, MarkerStyle, LISTENER};
 use crate::params::StageParams;
 use crate::stage_geom::{self as geom, Pt, Target};
 use crate::stage_view::{paint_height_label, pos};
@@ -128,16 +128,16 @@ pub(super) fn items(proj: &Projection, slots: &Slots) -> Vec<FieldItem> {
     items
 }
 
-fn color_of(target: Target) -> Color32 {
+fn color_of(target: Target, state: &SceneState) -> Color32 {
     match target {
-        Target::Source(_) => SOURCE,
+        Target::Source(i) => marker::source_color(state.muted[i]),
         Target::Listener(_) => LISTENER,
     }
 }
 
-fn paint_stem(p: &Painter, item: &FieldItem) {
+fn paint_stem(p: &Painter, item: &FieldItem, state: &SceneState) {
     let Some((a, b)) = item.stem else { return };
-    let color = color_of(item.target);
+    let color = color_of(item.target, state);
     let foot = pos(b);
     let near_marker = pos(item.centre).distance(foot) <= item.radius + 4.;
     if p.clip_rect().expand(FOOT_MARGIN).contains(foot) && !near_marker {
@@ -159,6 +159,10 @@ fn style_of(item: &FieldItem, state: &SceneState) -> MarkerStyle {
     MarkerStyle {
         selected: state.selected == Some(item.target),
         hovered: state.hovered == Some(item.target),
+        muted: match item.target {
+            Target::Source(i) => state.muted[i],
+            Target::Listener(_) => false,
+        },
         glow_level: match item.target {
             Target::Source(i) => state.glow[i],
             Target::Listener(_) => 0.,
@@ -200,7 +204,7 @@ pub(super) fn paint(
     let centres: Vec<Pos2> = items.iter().map(|i| pos(i.centre)).collect();
     let crowded = marker::is_crowded(&centres);
     for item in items {
-        paint_stem(p, item);
+        paint_stem(p, item, state);
         let active = state.selected == Some(item.target);
         marker::paint_yaw_fan(
             p,
@@ -208,7 +212,7 @@ pub(super) fn paint(
             &Fan {
                 origin: item.world,
                 heading_deg: item.heading_deg,
-                color: color_of(item.target),
+                color: color_of(item.target, state),
                 active,
                 dim: marker::dim_for(crowded, active),
             },
@@ -218,7 +222,7 @@ pub(super) fn paint(
         marker::paint_underlay(
             p,
             pos(item.centre),
-            color_of(item.target),
+            color_of(item.target, state),
             style_of(item, state),
         );
         if let (Target::Source(i), true) = (item.target, state.selected == Some(item.target)) {

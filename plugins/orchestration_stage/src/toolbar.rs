@@ -1,7 +1,7 @@
 //! Header toolbar and footer status bar shared by the Top and 3D views.
 
 use crate::camera::Camera;
-use crate::marker::{BORDER, LISTENER, SOURCE, TEXT, TEXT_MUTED};
+use crate::marker::{source_color, BORDER, CANVAS_EDGE, LISTENER, MUTE, SOURCE, TEXT, TEXT_MUTED};
 use crate::params::{StageParams, ViewMode};
 use crate::stage_geom::{Target, GRID_SPACINGS};
 use crate::stage_view::StageView;
@@ -40,7 +40,8 @@ const DISABLED_TEXT: Color32 = Color32::from_rgb(0x4d, 0x5b, 0x6c);
 /// cell sized for the longest value (`−16.00 m`, `−180°`, `100%`), so values never shift the
 /// layout while dragging. Label cells are the label text plus that gap.
 const FOOTER_TITLE_W: f32 = 92.;
-const FOOTER_GAP: f32 = 14.;
+const MUTE_W: f32 = 28.;
+const FOOTER_GAP: f32 = 10.;
 const LABEL_VALUE_GAP: f32 = 6.;
 const FOOTER_AXIS_LABEL_W: f32 = 9. + LABEL_VALUE_GAP;
 const FOOTER_YAW_LABEL_W: f32 = 25. + LABEL_VALUE_GAP;
@@ -52,7 +53,7 @@ const ZOOM_CHARS: usize = 5;
 const ZOOM_PAD: f32 = 8.;
 const ZOOM_BUTTON_W: f32 = 32.;
 const RESET_W: f32 = 84.;
-const SOLID_W: f32 = 48.;
+const SOLID_W: f32 = 44.;
 const RIGHT_GAP: f32 = 6.;
 const FIELD_ZOOM_GAP: f32 = 10.;
 /// Space kept between the left details and the right controls before Dir is demoted to a tooltip.
@@ -64,6 +65,7 @@ const ZOOM_OUT: f32 = 0.8;
 /// Percent of directivity per pixel of horizontal drag.
 const DIR_PER_PX: f32 = 0.005;
 
+const MUTE_TOOLTIP: &str = "Mute this source for every Listener";
 const DIR_TOOLTIP_TITLE: &str = "HF directivity · relative gain";
 const DIR_TOOLTIP_BODY: &str = "High-frequency level off the source axis; 0% = equal in all \
                                 directions. Not reach, loudness or reverb.\nDrag to change, \
@@ -450,7 +452,7 @@ fn left_width(char_w: f32, with_dir: bool) -> f32 {
     let coord = FOOTER_GAP + FOOTER_AXIS_LABEL_W + COORD_CHARS as f32 * char_w;
     let yaw = FOOTER_GAP + FOOTER_YAW_LABEL_W + YAW_CHARS as f32 * char_w;
     let dir = FOOTER_GAP + FOOTER_DIR_LABEL_W + DIR_CHARS as f32 * char_w;
-    FOOTER_TITLE_W + 3. * coord + yaw + if with_dir { dir } else { 0. }
+    FOOTER_TITLE_W + MUTE_W + 3. * coord + yaw + if with_dir { dir } else { 0. }
 }
 
 /// Whether the Dir column fits next to the right controls in `total` pixels.
@@ -513,8 +515,47 @@ pub fn end_dir_gesture(
 
 #[cfg(test)]
 thread_local! {
+    /// Where the footer put the mute button in its last frame; `None` when it showed none.
+    pub(crate) static MUTE_RECT: std::cell::Cell<Option<Rect>> =
+        const { std::cell::Cell::new(None) };
     /// Where the Dir cell was laid out last, so tests can aim at it.
     pub(crate) static DIR_RECT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// Mute toggle of source `index`: outlined while off, filled while on.
+fn mute_cell(ui: &mut Ui, setter: &ParamSetter, params: &StageParams, index: usize) {
+    let param = &params.sources[index].mute;
+    let (rect, _) = ui.allocate_exact_size(vec2(MUTE_W, FOOTER_CELL_H), Sense::hover());
+    #[cfg(test)]
+    MUTE_RECT.with(|c| c.set(Some(rect)));
+    let r = interact(ui, rect, "mute", true).on_hover_text(MUTE_TOOLTIP);
+    if r.clicked() {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, !param.value());
+        setter.end_set_parameter(param);
+    }
+
+    let (fill, border, text) = if param.value() {
+        (MUTE, MUTE, CANVAS_EDGE)
+    } else {
+        let state = cell_state(true, false, r.is_pointer_button_down_on(), r.hovered());
+        let (fill, _) = cell_colors(state);
+        (fill, BORDER, TEXT_MUTED)
+    };
+    ui.painter().rect(
+        rect.shrink2(vec2(CELL_INSET, 2. * CELL_INSET)),
+        CELL_ROUNDING,
+        fill,
+        Stroke::new(1., border),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "M",
+        FontId::proportional(FOOTER_FONT),
+        text,
+    );
 }
 
 /// Draggable Dir value: one begin/end pair per drag, double-click resets to the default.
@@ -616,7 +657,7 @@ pub fn footer(
         Some(Target::Source(i)) => {
             let s = &params.sources[i];
             Some((
-                SOURCE,
+                source_color(s.mute.value()),
                 format!("Source {:02}", i + 1),
                 s.x.value(),
                 s.y.value(),
@@ -640,6 +681,8 @@ pub fn footer(
         None => None,
     };
 
+    #[cfg(test)]
+    MUTE_RECT.with(|c| c.set(None));
     let mut dir_drawn = false;
     ui.allocate_ui_with_layout(
         vec2(left_w, ui.available_height()),
@@ -662,6 +705,11 @@ pub fn footer(
             if let (Some(i), false) = (source, with_dir) {
                 let dir = fmt_percent(params.sources[i].directivity.value());
                 title_r.on_hover_text(format!("Dir {dir}\n{DIR_TOOLTIP_TITLE}"));
+            }
+            match source {
+                Some(i) => mute_cell(ui, setter, params, i),
+                // Keeps the columns in place when the selection moves to a Listener.
+                None => ui.add_space(MUTE_W),
             }
             let value_w = COORD_CHARS as f32 * char_w;
             for (name, v) in [("X", x), ("Y", y), ("Z", z)] {
@@ -808,6 +856,7 @@ mod tests {
     fn hit_areas_are_at_least_28px() {
         const { assert!(CELL_W >= 28. && GROUP_H >= 28. && FOOTER_CELL_H >= 28.) };
         const { assert!(MODE_CELL_W >= 28. && ZOOM_BUTTON_W >= 28. && SOLID_W >= 28.) };
+        const { assert!(MUTE_W >= 28.) };
     }
 
     #[test]
